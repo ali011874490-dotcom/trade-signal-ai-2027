@@ -65,3 +65,10 @@ async def get_forex_candles(symbol="EUR/USD", interval="1h", limit=200):
         }
         for c in reversed(data["values"])
     ]
+async def get_metal_candles(symbol="XAU/USD", interval="1h", limit=200):
+
+    return await get_forex_candles(
+        symbol=symbol,
+        interval=interval,
+        limit=limit
+    )

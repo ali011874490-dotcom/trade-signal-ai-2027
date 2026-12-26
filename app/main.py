@@ -1,7 +1,6 @@
 from fastapi import FastAPI, HTTPException
-from datetime import datetime, timezone
-
 from app.market_data import get_market_prices
+from app.signal_engine import generate_signal
 
 app = FastAPI(
     title="Trade Signal AI",
@@ -32,15 +31,16 @@ def markets():
 async def prices():
     try:
         return await get_market_prices()
-    except Exception as error:
+    except Exception:
         raise HTTPException(
             status_code=503,
-            detail="Market data temporarily unavailable"
+            detail="Market data unavailable"
         )
 
 @app.get("/signals")
 def signals():
     return {
         "signals": [],
-        "message": "AI engine under development"
+        "status": "waiting_for_candle_data",
+        "message": "Historical candle integration is required"
     }

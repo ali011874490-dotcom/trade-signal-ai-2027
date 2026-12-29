@@ -1,21 +1,138 @@
+
 import os
 import httpx
 
-BINANCE_KLINES = "https://api.binance.com/api/v3/klines"
+
+KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
+KRAKEN_PAIRS = "https://api.kraken.com/0/public/AssetPairs"
+TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
 
 
-async def get_crypto_candles(symbol="BTCUSDT", interval="1h", limit=200):
-    async with httpx.AsyncClient(timeout=20) as client:
+def convert_crypto_symbol(symbol):
+    symbol = symbol.upper().replace("/", "")
+
+    if symbol.endswith("USDT"):
+        base = symbol[:-4]
+    elif symbol.endswith("USD"):
+        base = symbol[:-3]
+    else:
+        raise ValueError(
+            f"Unsupported crypto symbol: {symbol}"
+        )
+
+    aliases = {
+        "BTC": "XBT"
+    }
+
+    return aliases.get(base, base)
+
+
+def convert_interval(interval):
+    intervals = {
+        "1m": 1,
+        "5m": 5,
+        "15m": 15,
+        "30m": 30,
+        "1h": 60,
+        "4h": 240,
+        "1d": 1440
+    }
+
+    if isinstance(interval, int):
+        if interval not in intervals.values():
+            raise ValueError("Unsupported candle interval")
+        return interval
+
+    if interval not in intervals:
+        raise ValueError("Unsupported candle interval")
+
+    return intervals[interval]
+
+
+async def get_crypto_candles(
+    symbol="BTCUSDT",
+    interval="1h",
+    limit=200
+):
+    if limit < 200:
+        raise ValueError("At least 200 candles are required")
+
+    if limit > 720:
+        limit = 720
+
+    base = convert_crypto_symbol(symbol)
+    minutes = convert_interval(interval)
+
+    async with httpx.AsyncClient(timeout=30) as client:
+
+        pairs_response = await client.get(
+            KRAKEN_PAIRS,
+            params={"assetVersion": 1}
+        )
+        pairs_response.raise_for_status()
+        pairs_data = pairs_response.json()
+
+        if pairs_data.get("error"):
+            raise ValueError(
+                f"Kraken pairs error: {pairs_data['error']}"
+            )
+
+        available_pairs = pairs_data.get("result", {})
+
+        pair_key = None
+
+        for key, pair_info in available_pairs.items():
+            wsname = pair_info.get("wsname", "")
+            expected = f"{base}/USD"
+
+            if (
+                wsname.upper() == expected.upper()
+                and pair_info.get("status") == "online"
+            ):
+                pair_key = key
+                break
+
+        if not pair_key:
+            raise ValueError(
+                f"Kraken does not provide an online USD pair for {symbol}"
+            )
+
         response = await client.get(
-            BINANCE_KLINES,
+            KRAKEN_OHLC,
             params={
-                "symbol": symbol,
-                "interval": interval,
-                "limit": limit
+                "pair": pair_key,
+                "interval": minutes
             }
         )
         response.raise_for_status()
         data = response.json()
+
+    if data.get("error"):
+        raise ValueError(
+            f"Kraken OHLC error: {data['error']}"
+        )
+
+    result = data.get("result", {})
+
+    candle_key = next(
+        (key for key in result if key != "last"),
+        None
+    )
+
+    if not candle_key:
+        raise ValueError("No crypto candles returned")
+
+    rows = result[candle_key]
+
+    # Remove the unfinished current candle
+    rows = rows[:-1]
+
+    if len(rows) < 200:
+        raise ValueError(
+            f"Only {len(rows)} completed candles available"
+        )
+
+    rows = rows[-limit:]
 
     return [
         {
@@ -23,21 +140,28 @@ async def get_crypto_candles(symbol="BTCUSDT", interval="1h", limit=200):
             "high": float(c[2]),
             "low": float(c[3]),
             "close": float(c[4]),
-            "volume": float(c[5])
+            "volume": float(c[6])
         }
-        for c in data
+        for c in rows
     ]
 
 
-async def get_forex_candles(symbol="EUR/USD", interval="1h", limit=200):
+async def get_forex_candles(
+    symbol="EUR/USD",
+    interval="1h",
+    limit=200
+):
     api_key = os.getenv("TWELVE_DATA_API_KEY")
 
     if not api_key:
         raise ValueError("Twelve Data API key required")
 
-    async with httpx.AsyncClient(timeout=20) as client:
+    if limit < 200:
+        raise ValueError("At least 200 candles are required")
+
+    async with httpx.AsyncClient(timeout=30) as client:
         response = await client.get(
-            "https://api.twelvedata.com/time_series",
+            TWELVE_DATA_URL,
             params={
                 "symbol": symbol,
                 "interval": interval,
@@ -49,7 +173,16 @@ async def get_forex_candles(symbol="EUR/USD", interval="1h", limit=200):
         data = response.json()
 
     if "values" not in data:
-        raise ValueError("Candle data unavailable")
+        raise ValueError(
+            f"Twelve Data error: {data.get('message', 'Candle data unavailable')}"
+        )
+
+    values = data["values"]
+
+    if len(values) < 200:
+        raise ValueError(
+            f"Only {len(values)} candles available"
+        )
 
     return [
         {
@@ -59,9 +192,17 @@ async def get_forex_candles(symbol="EUR/USD", interval="1h", limit=200):
             "close": float(c["close"]),
             "volume": float(c.get("volume") or 0)
         }
-        for c in reversed(data["values"])
+        for c in reversed(values[-limit:])
     ]
 
 
-async def get_metal_candles(symbol="XAU/USD", interval="1h", limit=200):
-    return await get_forex_candles(symbol, interval, limit)
+async def get_metal_candles(
+    symbol="XAU/USD",
+    interval="1h",
+    limit=200
+):
+    return await get_forex_candles(
+        symbol=symbol,
+        interval=interval,
+        limit=limit
+    )

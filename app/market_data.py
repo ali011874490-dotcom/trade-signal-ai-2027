@@ -1,14 +1,13 @@
-
 import os
 import math
 import httpx
 from datetime import datetime, timezone
 
-BINANCE_INFO_URL = "https://api.binance.com/api/v3/exchangeInfo"
-BINANCE_PRICE_URL = "https://api.binance.com/api/v3/ticker/price"
+COINGECKO_URL = "https://api.coingecko.com/api/v3/coins/markets"
 TWELVE_DATA_URL = "https://api.twelvedata.com/price"
 
 API_KEY = os.getenv("TWELVE_DATA_API_KEY")
+COINGECKO_API_KEY = os.getenv("COINGECKO_API_KEY")
 
 STABLECOINS = {
     "USDT", "USDC", "USDE", "DAI", "USDS",
@@ -35,80 +34,79 @@ def valid_price(value):
 
 
 async def get_crypto_prices():
-    """Fetch real Binance spot USDT trading pairs."""
+    """Fetch cryptocurrency prices from CoinGecko in USD."""
+
+    if not COINGECKO_API_KEY:
+        return [{
+            "symbol": "COINGECKO",
+            "market": "crypto",
+            "error": "CoinGecko API key required"
+        }]
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            info_response = await client.get(BINANCE_INFO_URL)
-            info_response.raise_for_status()
-            info_data = info_response.json()
-
-            price_response = await client.get(BINANCE_PRICE_URL)
-            price_response.raise_for_status()
-            price_data = price_response.json()
-
-        allowed_symbols = set()
-
-        for item in info_data.get("symbols", []):
-            if item.get("status") != "TRADING":
-                continue
-
-            if item.get("quoteAsset") != "USDT":
-                continue
-
-            if item.get("isSpotTradingAllowed") is False:
-                continue
-
-            base = item.get("baseAsset", "").upper()
-            symbol = item.get("symbol", "")
-
-            if not base or base in STABLECOINS:
-                continue
-
-            if base.endswith(LEVERAGED_SUFFIXES):
-                continue
-
-            if symbol:
-                allowed_symbols.add(symbol)
+            response = await client.get(
+                COINGECKO_URL,
+                headers={
+                    "x-cg-demo-api-key": COINGECKO_API_KEY
+                },
+                params={
+                    "vs_currency": "usd",
+                    "order": "market_cap_desc",
+                    "per_page": 100,
+                    "page": 1,
+                    "sparkline": "false"
+                }
+            )
+            response.raise_for_status()
+            data = response.json()
 
         prices = []
-        seen = set()
 
-        for item in price_data:
-            symbol = item.get("symbol", "")
+        for item in data:
+            symbol = str(item.get("symbol", "")).upper()
+            coin_id = item.get("id")
+            name = item.get("name")
+            price = valid_price(item.get("current_price"))
 
-            if symbol not in allowed_symbols:
+            if not symbol or not coin_id or price is None:
                 continue
 
-            if symbol in seen:
+            if symbol in STABLECOINS:
                 continue
 
-            price = valid_price(item.get("price"))
-
-            if price is None:
+            if symbol.endswith(LEVERAGED_SUFFIXES):
                 continue
-
-            seen.add(symbol)
 
             prices.append({
+                "id": coin_id,
                 "symbol": symbol,
+                "name": name,
                 "price": price,
-                "market": "crypto"
+                "currency": "USD",
+                "market": "crypto",
+                "source": "CoinGecko"
             })
 
         if not prices:
             return [{
-                "symbol": "BINANCE",
+                "symbol": "COINGECKO",
                 "market": "crypto",
-                "error": "Binance connected, but no eligible USDT pairs were returned."
+                "error": "No eligible cryptocurrency prices returned"
             }]
 
-        prices.sort(key=lambda item: item["symbol"])
         return prices
+
+    except httpx.HTTPStatusError as exc:
+        return [{
+            "symbol": "COINGECKO",
+            "market": "crypto",
+            "error": f"HTTP {exc.response.status_code}: CoinGecko request failed"
+        }]
 
     except Exception as exc:
         return [{
-            "symbol": "BINANCE",
+            "symbol": "COINGECKO",
             "market": "crypto",
             "error": f"{type(exc).__name__}: {str(exc)[:200]}"
         }]

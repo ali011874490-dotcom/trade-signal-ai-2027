@@ -1,22 +1,27 @@
 
 import os
-import re
 import math
 import httpx
 from datetime import datetime, timezone
 
-BINANCE_URL = "https://api.binance.com/api/v3/ticker/price"
-COINGECKO_URL = "https://api.coingecko.com/api/v3/coins/markets"
+BINANCE_INFO_URL = "https://api.binance.com/api/v3/exchangeInfo"
+BINANCE_PRICE_URL = "https://api.binance.com/api/v3/ticker/price"
 TWELVE_DATA_URL = "https://api.twelvedata.com/price"
 
 API_KEY = os.getenv("TWELVE_DATA_API_KEY")
 
 STABLECOINS = {
-    "usdt", "usdc", "usde", "dai", "usds",
-    "tusd", "fdusd", "usdd", "usdp", "frax",
-    "lusd", "pyusd", "susd", "rlusd", "usdg",
-    "usyc", "usdy", "bfusd", "u", "usdf"
+    "USDT", "USDC", "USDE", "DAI", "USDS",
+    "TUSD", "FDUSD", "USDD", "USDP", "FRAX",
+    "LUSD", "PYUSD", "SUSD", "RLUSD", "USDG",
+    "USYC", "USDY", "BFUSD", "U", "USDF",
+    "GUSD", "USX", "AUSD", "UUSD", "CASH",
+    "FRXUSD", "USDP", "EURC", "EURI"
 }
+
+LEVERAGED_SUFFIXES = (
+    "UP", "DOWN", "BULL", "BEAR"
+)
 
 
 def valid_price(value):
@@ -30,79 +35,54 @@ def valid_price(value):
 
 
 async def get_crypto_prices():
-    """Fetch major cryptocurrencies without stablecoins or duplicate tickers."""
+    """Fetch real Binance spot USDT trading pairs."""
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.get(
-                COINGECKO_URL,
-                params={
-                    "vs_currency": "usd",
-                    "order": "market_cap_desc",
-                    "per_page": 250,
-                    "page": 1,
-                    "sparkline": "false"
-                }
-            )
-            response.raise_for_status()
-            data = response.json()
+            info_response = await client.get(BINANCE_INFO_URL)
+            info_response.raise_for_status()
+            info_data = info_response.json()
 
-        prices = []
-        seen = set()
+            price_response = await client.get(BINANCE_PRICE_URL)
+            price_response.raise_for_status()
+            price_data = price_response.json()
 
-        for item in data:
-            symbol = (item.get("symbol") or "").strip().lower()
-            price = valid_price(item.get("current_price"))
+        allowed_symbols = set()
 
-            if not symbol or symbol in STABLECOINS:
+        for item in info_data.get("symbols", []):
+            if item.get("status") != "TRADING":
                 continue
 
-            if not re.fullmatch(r"[a-z0-9]+", symbol):
+            if item.get("quoteAsset") != "USDT":
                 continue
 
-            if price is None or symbol in seen:
+            if item.get("isSpotTradingAllowed") is False:
                 continue
 
-            seen.add(symbol)
-
-            prices.append({
-                "symbol": symbol.upper() + "USDT",
-                "price": price,
-                "market": "crypto"
-            })
-
-        if prices:
-            return prices[:250]
-
-    except Exception:
-        pass
-
-    # Binance fallback
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            response = await client.get(BINANCE_URL)
-            response.raise_for_status()
-            data = response.json()
-
-        prices = []
-        seen = set()
-
-        for item in data:
+            base = item.get("baseAsset", "").upper()
             symbol = item.get("symbol", "")
 
-            if not isinstance(symbol, str) or not symbol.endswith("USDT"):
+            if not base or base in STABLECOINS:
                 continue
 
-            base = symbol[:-4].lower()
+            if base.endswith(LEVERAGED_SUFFIXES):
+                continue
+
+            if symbol:
+                allowed_symbols.add(symbol)
+
+        prices = []
+
+        for item in price_data:
+            symbol = item.get("symbol", "")
+
+            if symbol not in allowed_symbols:
+                continue
+
             price = valid_price(item.get("price"))
 
-            if not base or base in STABLECOINS or price is None:
+            if price is None:
                 continue
-
-            if base in seen:
-                continue
-
-            seen.add(base)
 
             prices.append({
                 "symbol": symbol,
@@ -110,7 +90,9 @@ async def get_crypto_prices():
                 "market": "crypto"
             })
 
-        return prices[:250]
+        prices.sort(key=lambda item: item["symbol"])
+
+        return prices
 
     except Exception:
         return []
@@ -181,7 +163,6 @@ async def get_market_prices():
     gold = await get_twelve_price("XAU/USD")
     silver = await get_twelve_price("XAG/USD")
 
-    # Alternative silver price source
     if "error" in silver:
         try:
             async with httpx.AsyncClient(timeout=20) as client:

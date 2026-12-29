@@ -1,4 +1,6 @@
 import os
+import re
+import math
 import httpx
 from datetime import datetime, timezone
 
@@ -8,18 +10,19 @@ TWELVE_DATA_URL = "https://api.twelvedata.com/price"
 
 API_KEY = os.getenv("TWELVE_DATA_API_KEY")
 
+STABLECOINS = {
+    "usdt", "usdc", "usde", "dai", "usds",
+    "tusd", "fdusd", "usdd", "usdp", "frax",
+    "lusd", "pyusd", "susd", "rlusd", "usdg",
+    "usyc", "usdy", "bfusd", "u", "usdf"
+}
+
 
 async def get_crypto_prices():
-    """Fetch major cryptocurrency prices from CoinGecko, with Binance fallback."""
-
-    stablecoins = {
-        "usdt", "usdc", "usde", "dai", "usds",
-        "tusd", "fdusd", "usdd", "usdp", "frax",
-        "lusd", "pyusd", "susd"
-    }
+    """Fetch major cryptocurrencies with filtering and deduplication."""
 
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with httpx.AsyncClient(timeout=30) as client:
             response = await client.get(
                 COINGECKO_URL,
                 params={
@@ -34,21 +37,36 @@ async def get_crypto_prices():
             data = response.json()
 
         prices = []
+        seen = set()
+
         for item in data:
-            symbol = (item.get("symbol") or "").lower()
+            symbol = (item.get("symbol") or "").strip().lower()
             price = item.get("current_price")
 
-            if (
-                symbol
-                and symbol not in stablecoins
-                and price is not None
-                and float(price) > 0
-            ):
-                prices.append({
-                    "symbol": symbol.upper() + "USDT",
-                    "price": float(price),
-                    "market": "crypto"
-                })
+            if not symbol or symbol in STABLECOINS:
+                continue
+
+            if not re.fullmatch(r"[a-z0-9]+", symbol):
+                continue
+
+            if symbol in seen or price is None:
+                continue
+
+            try:
+                price = float(price)
+            except (TypeError, ValueError):
+                continue
+
+            if not math.isfinite(price) or price <= 0:
+                continue
+
+            seen.add(symbol)
+
+            prices.append({
+                "symbol": symbol.upper() + "USDT",
+                "price": price,
+                "market": "crypto"
+            })
 
         if prices:
             return prices
@@ -56,7 +74,7 @@ async def get_crypto_prices():
     except Exception:
         pass
 
-    # Binance fallback if CoinGecko is unavailable.
+    # Binance fallback
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.get(BINANCE_URL)
@@ -64,14 +82,33 @@ async def get_crypto_prices():
             data = response.json()
 
         prices = []
+        seen = set()
+
         for item in data:
             symbol = item.get("symbol", "")
-            if symbol.endswith("USDT"):
-                prices.append({
-                    "symbol": symbol,
-                    "price": float(item["price"]),
-                    "market": "crypto"
-                })
+
+            if not symbol.endswith("USDT"):
+                continue
+
+            if symbol in seen:
+                continue
+
+            try:
+                price = float(item["price"])
+            except (TypeError, ValueError, KeyError):
+                continue
+
+            if not math.isfinite(price) or price <= 0:
+                continue
+
+            seen.add(symbol)
+
+            prices.append({
+                "symbol": symbol,
+                "price": price,
+                "market": "crypto"
+            })
+
         return prices
 
     except Exception:
@@ -88,7 +125,10 @@ async def get_twelve_price(symbol):
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.get(
                 TWELVE_DATA_URL,
-                params={"symbol": symbol, "apikey": API_KEY}
+                params={
+                    "symbol": symbol,
+                    "apikey": API_KEY
+                }
             )
             response.raise_for_status()
             data = response.json()
@@ -96,21 +136,37 @@ async def get_twelve_price(symbol):
         if "price" not in data:
             return {
                 "symbol": symbol,
-                "error": data.get("message", "Price unavailable")
+                "error": data.get(
+                    "message",
+                    "Price unavailable"
+                )
             }
 
-        return {"symbol": symbol, "price": float(data["price"])}
+        price = float(data["price"])
+
+        if not math.isfinite(price) or price <= 0:
+            return {"symbol": symbol, "error": "Invalid price"}
+
+        return {
+            "symbol": symbol,
+            "price": price
+        }
 
     except httpx.HTTPStatusError as exc:
         return {
             "symbol": symbol,
             "error": f"HTTP {exc.response.status_code}: price unavailable"
         }
+
     except Exception:
-        return {"symbol": symbol, "error": "Price temporarily unavailable"}
+        return {
+            "symbol": symbol,
+            "error": "Price temporarily unavailable"
+        }
 
 
 async def get_market_prices():
+
     crypto = await get_crypto_prices()
 
     forex_symbols = [
@@ -124,21 +180,25 @@ async def get_market_prices():
     ]
 
     forex = []
+
     for symbol in forex_symbols:
         forex.append(await get_twelve_price(symbol))
 
     gold = await get_twelve_price("XAU/USD")
     silver = await get_twelve_price("XAG/USD")
 
-    # Use the alternative spot source if Twelve Data cannot provide silver.
+    # Alternative silver price source
     if "error" in silver:
         try:
             async with httpx.AsyncClient(timeout=20) as client:
-                response = await client.get("https://xaus.com/api/v1/spot")
+                response = await client.get(
+                    "https://xaus.com/api/v1/spot"
+                )
                 response.raise_for_status()
                 silver_data = response.json()
 
             silver_price = silver_data.get("silver_usd_oz")
+
             if silver_price is not None:
                 silver = {
                     "symbol": "XAG/USD",
@@ -146,6 +206,7 @@ async def get_market_prices():
                     "source": "xaus.com",
                     "updated_at": silver_data.get("updated_at")
                 }
+
         except Exception:
             pass
 

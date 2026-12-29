@@ -16,7 +16,7 @@ STABLECOINS = {
     "LUSD", "PYUSD", "SUSD", "RLUSD", "USDG",
     "USYC", "USDY", "BFUSD", "U", "USDF",
     "GUSD", "USX", "AUSD", "UUSD", "CASH",
-    "FRXUSD", "USDP", "EURC", "EURI"
+    "FRXUSD", "EURC", "EURI"
 }
 
 LEVERAGED_SUFFIXES = (
@@ -72,6 +72,7 @@ async def get_crypto_prices():
                 allowed_symbols.add(symbol)
 
         prices = []
+        seen = set()
 
         for item in price_data:
             symbol = item.get("symbol", "")
@@ -79,10 +80,15 @@ async def get_crypto_prices():
             if symbol not in allowed_symbols:
                 continue
 
+            if symbol in seen:
+                continue
+
             price = valid_price(item.get("price"))
 
             if price is None:
                 continue
+
+            seen.add(symbol)
 
             prices.append({
                 "symbol": symbol,
@@ -90,12 +96,22 @@ async def get_crypto_prices():
                 "market": "crypto"
             })
 
-        prices.sort(key=lambda item: item["symbol"])
+        if not prices:
+            return [{
+                "symbol": "BINANCE",
+                "market": "crypto",
+                "error": "Binance connected, but no eligible USDT pairs were returned."
+            }]
 
+        prices.sort(key=lambda item: item["symbol"])
         return prices
 
-    except Exception:
-        return []
+    except Exception as exc:
+        return [{
+            "symbol": "BINANCE",
+            "market": "crypto",
+            "error": f"{type(exc).__name__}: {str(exc)[:200]}"
+        }]
 
 
 async def get_twelve_price(symbol):

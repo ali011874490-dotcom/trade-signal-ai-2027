@@ -1,3 +1,4 @@
+
 import os
 import math
 import httpx
@@ -6,8 +7,10 @@ from datetime import datetime, timezone
 COINGECKO_URL = "https://api.coingecko.com/api/v3/coins/markets"
 TWELVE_DATA_URL = "https://api.twelvedata.com/price"
 
-API_KEY = os.getenv("TWELVE_DATA_API_KEY")
-COINGECKO_API_KEY = os.getenv("COINGECKO_API_KEY")
+API_KEY = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
+COINGECKO_API_KEY = (
+    os.getenv("COINGECKO_API_KEY") or ""
+).strip()
 
 STABLECOINS = {
     "USDT", "USDC", "USDE", "DAI", "USDS",
@@ -18,9 +21,7 @@ STABLECOINS = {
     "FRXUSD", "EURC", "EURI"
 }
 
-LEVERAGED_SUFFIXES = (
-    "UP", "DOWN", "BULL", "BEAR"
-)
+LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
 
 
 def valid_price(value):
@@ -43,6 +44,16 @@ async def get_crypto_prices():
             "error": "CoinGecko API key required"
         }]
 
+    # Check that the API key can be sent in an HTTP header.
+    try:
+        COINGECKO_API_KEY.encode("ascii")
+    except UnicodeEncodeError:
+        return [{
+            "symbol": "COINGECKO",
+            "market": "crypto",
+            "error": "API key contains invalid characters. Check Railway variable."
+        }]
+
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.get(
@@ -60,6 +71,13 @@ async def get_crypto_prices():
             )
             response.raise_for_status()
             data = response.json()
+
+        if not isinstance(data, list):
+            return [{
+                "symbol": "COINGECKO",
+                "market": "crypto",
+                "error": "Unexpected response from CoinGecko"
+            }]
 
         prices = []
 
@@ -97,6 +115,13 @@ async def get_crypto_prices():
 
         return prices
 
+    except UnicodeEncodeError:
+        return [{
+            "symbol": "COINGECKO",
+            "market": "crypto",
+            "error": "Invalid characters in API request header"
+        }]
+
     except httpx.HTTPStatusError as exc:
         return [{
             "symbol": "COINGECKO",
@@ -104,11 +129,18 @@ async def get_crypto_prices():
             "error": f"HTTP {exc.response.status_code}: CoinGecko request failed"
         }]
 
+    except httpx.RequestError:
+        return [{
+            "symbol": "COINGECKO",
+            "market": "crypto",
+            "error": "Could not connect to CoinGecko"
+        }]
+
     except Exception as exc:
         return [{
             "symbol": "COINGECKO",
             "market": "crypto",
-            "error": f"{type(exc).__name__}: {str(exc)[:200]}"
+            "error": f"{type(exc).__name__}: request failed"
         }]
 
 

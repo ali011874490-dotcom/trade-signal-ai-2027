@@ -1,11 +1,23 @@
+
 from fastapi import FastAPI, HTTPException
+
 from app.market_data import get_market_prices
 from app.signal_service import scan_markets
+
+from app.candle_data import (
+    get_crypto_candles,
+    get_forex_candles,
+    get_metal_candles
+)
+
+from app.backtest import run_backtest
+
 
 app = FastAPI(
     title="Trade Signal AI",
     version="1.0.0"
 )
+
 
 @app.get("/")
 def home():
@@ -14,9 +26,11 @@ def home():
         "status": "running"
     }
 
+
 @app.get("/health")
 def health():
     return {"status": "healthy"}
+
 
 @app.get("/markets")
 def markets():
@@ -26,6 +40,7 @@ def markets():
         "gold": True,
         "silver": True
     }
+
 
 @app.get("/prices")
 async def prices():
@@ -37,6 +52,72 @@ async def prices():
             detail="Market data unavailable"
         )
 
+
 @app.get("/signals")
 async def signals():
     return await scan_markets()
+
+
+@app.get("/backtest")
+async def backtest(
+    symbol: str,
+    min_quality: int = 60
+):
+
+    symbol = symbol.upper().strip()
+
+    if not 0 <= min_quality <= 100:
+        raise HTTPException(
+            status_code=400,
+            detail="min_quality must be between 0 and 100"
+        )
+
+    try:
+
+        if symbol.endswith("USDT"):
+            candles = await get_crypto_candles(
+                symbol=symbol,
+                interval="1h",
+                limit=300
+            )
+
+        elif symbol in [
+            "EUR/USD",
+            "GBP/USD",
+            "USD/JPY"
+        ]:
+            candles = await get_forex_candles(
+                symbol=symbol,
+                interval="1h",
+                limit=300
+            )
+
+        elif symbol in [
+            "XAU/USD",
+            "XAG/USD"
+        ]:
+            candles = await get_metal_candles(
+                symbol=symbol,
+                interval="1h",
+                limit=300
+            )
+
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported market symbol"
+            )
+
+        return run_backtest(
+            candles,
+            min_quality=min_quality
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Backtest data unavailable"
+        )

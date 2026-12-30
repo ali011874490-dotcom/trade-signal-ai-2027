@@ -12,6 +12,18 @@ MAX_ATR_PERCENT = 5
 
 MAX_EMA20_DISTANCE_ATR = 1.5
 
+# Silver-only filters
+SILVER_MIN_ADX = 25
+SILVER_MIN_DI_GAP = 5
+
+
+def is_silver_symbol(symbol):
+    if not symbol:
+        return False
+
+    normalized = str(symbol).upper().replace("/", "").replace("-", "").strip()
+    return normalized in ("XAGUSD", "XAGUSDT")
+
 
 def calculate_rsi(close, period=14):
     delta = close.diff()
@@ -123,10 +135,12 @@ def calculate_adx(high, low, close, period=ADX_PERIOD):
     return adx, plus_di, minus_di
 
 
-def analyze_market(candles):
+def analyze_market(candles, symbol=None):
 
     if not isinstance(candles, list) or len(candles) < 220:
         return {"error": "Need at least 220 candles"}
+
+    silver_mode = is_silver_symbol(symbol)
 
     df = pd.DataFrame(candles)
 
@@ -165,53 +179,25 @@ def analyze_market(candles):
     high = df["high"]
     low = df["low"]
 
-    # Moving averages
-    ema20 = close.ewm(
-        span=20,
-        adjust=False
-    ).mean()
+    ema20 = close.ewm(span=20, adjust=False).mean()
+    ema50 = close.ewm(span=50, adjust=False).mean()
+    ema200 = close.ewm(span=200, adjust=False).mean()
 
-    ema50 = close.ewm(
-        span=50,
-        adjust=False
-    ).mean()
-
-    ema200 = close.ewm(
-        span=200,
-        adjust=False
-    ).mean()
-
-    # RSI
     rsi = calculate_rsi(close)
 
-    # MACD
-    ema12 = close.ewm(
-        span=12,
-        adjust=False
-    ).mean()
-
-    ema26 = close.ewm(
-        span=26,
-        adjust=False
-    ).mean()
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
 
     macd = ema12 - ema26
-
-    macd_signal = macd.ewm(
-        span=9,
-        adjust=False
-    ).mean()
-
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
     histogram = macd - macd_signal
 
-    # Bollinger Bands
     middle = close.rolling(20).mean()
     std = close.rolling(20).std(ddof=0)
 
     upper = middle + (2 * std)
     lower = middle - (2 * std)
 
-    # ATR
     previous_close = close.shift(1)
 
     true_range = pd.concat(
@@ -229,14 +215,12 @@ def analyze_market(candles):
         min_periods=14
     ).mean()
 
-    # ADX
     adx, plus_di, minus_di = calculate_adx(
         high,
         low,
         close
     )
 
-    # Latest values
     price = float(close.iloc[-1])
     previous_candle_close = float(close.iloc[-2])
     current_open = float(open_price.iloc[-1])
@@ -287,16 +271,11 @@ def analyze_market(candles):
     ]
 
     if not np.isfinite(values).all():
-        return {
-            "error": "Indicator calculation unavailable"
-        }
+        return {"error": "Indicator calculation unavailable"}
 
     if current_atr <= 0:
-        return {
-            "error": "Invalid volatility calculation"
-        }
+        return {"error": "Invalid volatility calculation"}
 
-    # Volatility filter
     atr_percent = (current_atr / price) * 100
 
     if atr_percent > MAX_ATR_PERCENT:
@@ -311,7 +290,6 @@ def analyze_market(candles):
             "analysis_status": "completed"
         }
 
-    # EMA50 slope confirmation
     ema50_slope_percent = (
         (current_ema50 - previous_ema50)
         / previous_ema50
@@ -320,7 +298,6 @@ def analyze_market(candles):
     buy_slope_confirmed = ema50_slope_percent > 0
     sell_slope_confirmed = ema50_slope_percent < 0
 
-    # Last candle direction confirmation
     bullish_candle = (
         price > current_open
         and price > previous_candle_close
@@ -331,7 +308,6 @@ def analyze_market(candles):
         and price < previous_candle_close
     )
 
-    # Avoid entering too far from EMA20
     ema20_distance_atr = (
         abs(price - current_ema20) / current_atr
     )
@@ -340,10 +316,11 @@ def analyze_market(candles):
         ema20_distance_atr <= MAX_EMA20_DISTANCE_ATR
     )
 
+    di_gap = abs(current_plus_di - current_minus_di)
+
     buy = 0
     sell = 0
 
-    # 1. Main trend
     if (
         current_ema20 > current_ema50
         and current_ema50 > current_ema200
@@ -358,14 +335,12 @@ def analyze_market(candles):
     ):
         sell += 2
 
-    # 2. RSI momentum
     if 52 <= current_rsi <= 68:
         buy += 1
 
     elif 32 <= current_rsi <= 48:
         sell += 1
 
-    # 3. MACD confirmation
     if (
         current_macd > current_macd_signal
         and current_histogram > 0
@@ -378,7 +353,6 @@ def analyze_market(candles):
     ):
         sell += 2
 
-    # 4. Bollinger position
     if (
         current_middle < price < current_upper
         and current_ema20 > current_ema50
@@ -391,7 +365,6 @@ def analyze_market(candles):
     ):
         sell += 1
 
-    # Initial decision
     if buy >= 4 and buy >= sell + 2:
         direction = "BUY"
 
@@ -410,10 +383,17 @@ def analyze_market(candles):
 
     rejection_message = None
 
-    # Entry confirmation filters
     if direction == "BUY":
 
-        if current_adx < MIN_ADX:
+        if silver_mode and current_adx < SILVER_MIN_ADX:
+            direction = "WAIT"
+            rejection_message = "Silver trend strength is too weak"
+
+        elif silver_mode and di_gap < SILVER_MIN_DI_GAP:
+            direction = "WAIT"
+            rejection_message = "Silver directional movement is too weak"
+
+        elif current_adx < MIN_ADX:
             direction = "WAIT"
             rejection_message = "Trend strength is too weak"
 
@@ -443,7 +423,15 @@ def analyze_market(candles):
 
     elif direction == "SELL":
 
-        if current_adx < MIN_ADX:
+        if silver_mode and current_adx < SILVER_MIN_ADX:
+            direction = "WAIT"
+            rejection_message = "Silver trend strength is too weak"
+
+        elif silver_mode and di_gap < SILVER_MIN_DI_GAP:
+            direction = "WAIT"
+            rejection_message = "Silver directional movement is too weak"
+
+        elif current_adx < MIN_ADX:
             direction = "WAIT"
             rejection_message = "Trend strength is too weak"
 
@@ -507,6 +495,9 @@ def analyze_market(candles):
         "adx": round(current_adx, 2),
         "plus_di": round(current_plus_di, 2),
         "minus_di": round(current_minus_di, 2),
+        "di_gap": round(di_gap, 2),
+
+        "silver_filter_applied": silver_mode,
 
         "buy_score": buy,
         "sell_score": sell,

@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -25,7 +24,7 @@ app = FastAPI(
 BACKTEST_CANDLE_LIMIT = 700
 DEFAULT_MIN_QUALITY = 83
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 INDEX_FILE = BASE_DIR / "index.html"
 
 
@@ -79,7 +78,6 @@ async def backtest(
     symbol: str,
     min_quality: int = DEFAULT_MIN_QUALITY
 ):
-
     symbol = symbol.upper().strip()
 
     if not 0 <= min_quality <= 100:
@@ -89,7 +87,6 @@ async def backtest(
         )
 
     try:
-
         if symbol.endswith("USDT"):
             candles = await get_crypto_candles(
                 symbol=symbol,

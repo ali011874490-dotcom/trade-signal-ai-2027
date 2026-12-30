@@ -6,6 +6,8 @@ import numpy as np
 ADX_PERIOD = 14
 MIN_ADX = 20
 MIN_QUALITY_SCORE = 83
+EMA_SLOPE_LOOKBACK = 5
+MAX_ATR_PERCENT = 5
 
 
 def calculate_rsi(close, period=14):
@@ -27,17 +29,14 @@ def calculate_rsi(close, period=14):
     ).mean()
 
     rs = avg_gain / avg_loss.replace(0, np.nan)
-
     rsi = 100 - (100 / (1 + rs))
 
     rsi = rsi.mask(
         (avg_loss == 0) & (avg_gain > 0), 100
     )
-
     rsi = rsi.mask(
         (avg_gain == 0) & (avg_loss > 0), 0
     )
-
     rsi = rsi.mask(
         (avg_gain == 0) & (avg_loss == 0), 50
     )
@@ -46,7 +45,6 @@ def calculate_rsi(close, period=14):
 
 
 def calculate_adx(high, low, close, period=ADX_PERIOD):
-
     upward = high.diff()
     downward = -low.diff()
 
@@ -97,15 +95,20 @@ def calculate_adx(high, low, close, period=ADX_PERIOD):
         min_periods=period
     ).mean()
 
-    plus_di = 100 * smoothed_plus / smoothed_tr.replace(0, np.nan)
-    minus_di = 100 * smoothed_minus / smoothed_tr.replace(0, np.nan)
+    plus_di = (
+        100 * smoothed_plus /
+        smoothed_tr.replace(0, np.nan)
+    )
+
+    minus_di = (
+        100 * smoothed_minus /
+        smoothed_tr.replace(0, np.nan)
+    )
 
     di_sum = (plus_di + minus_di).replace(0, np.nan)
 
     dx = (
-        100
-        * (plus_di - minus_di).abs()
-        / di_sum
+        100 * (plus_di - minus_di).abs() / di_sum
     )
 
     adx = dx.ewm(
@@ -135,21 +138,23 @@ def analyze_market(candles):
             errors="coerce"
         )
 
-    if not np.isfinite(
-        df[required].to_numpy(dtype=float)
-    ).all():
+    prices = df[required].to_numpy(dtype=float)
+
+    if not np.isfinite(prices).all():
         return {"error": "Invalid market prices"}
 
     if (df[required] <= 0).any().any():
         return {"error": "Market prices must be positive"}
 
-    if not (
-        (df["high"] >= df["low"]).all()
-        and (df["high"] >= df["open"]).all()
-        and (df["high"] >= df["close"]).all()
-        and (df["low"] <= df["open"]).all()
-        and (df["low"] <= df["close"]).all()
-    ):
+    valid_candles = (
+        (df["high"] >= df["low"]) &
+        (df["high"] >= df["open"]) &
+        (df["high"] >= df["close"]) &
+        (df["low"] <= df["open"]) &
+        (df["low"] <= df["close"])
+    )
+
+    if not valid_candles.all():
         return {"error": "Invalid candle high/low values"}
 
     close = df["close"]
@@ -197,7 +202,6 @@ def analyze_market(candles):
 
     # Bollinger Bands
     middle = close.rolling(20).mean()
-
     std = close.rolling(20).std(ddof=0)
 
     upper = middle + (2 * std)
@@ -221,7 +225,7 @@ def analyze_market(candles):
         min_periods=14
     ).mean()
 
-    # ADX and directional indicators
+    # ADX
     adx, plus_di, minus_di = calculate_adx(
         high,
         low,
@@ -236,6 +240,10 @@ def analyze_market(candles):
     current_ema20 = float(ema20.iloc[-1])
     current_ema50 = float(ema50.iloc[-1])
     current_ema200 = float(ema200.iloc[-1])
+
+    previous_ema50 = float(
+        ema50.iloc[-1 - EMA_SLOPE_LOOKBACK]
+    )
 
     current_macd = float(macd.iloc[-1])
     current_macd_signal = float(macd_signal.iloc[-1])
@@ -252,10 +260,12 @@ def analyze_market(candles):
     current_minus_di = float(minus_di.iloc[-1])
 
     values = [
+        price,
         current_rsi,
         current_ema20,
         current_ema50,
         current_ema200,
+        previous_ema50,
         current_macd,
         current_macd_signal,
         current_histogram,
@@ -269,25 +279,38 @@ def analyze_market(candles):
     ]
 
     if not np.isfinite(values).all():
-        return {"error": "Indicator calculation unavailable"}
+        return {
+            "error": "Indicator calculation unavailable"
+        }
 
     if current_atr <= 0:
-        return {"error": "Invalid volatility calculation"}
+        return {
+            "error": "Invalid volatility calculation"
+        }
 
     # Volatility filter
     atr_percent = (current_atr / price) * 100
 
-    if atr_percent > 5:
+    if atr_percent > MAX_ATR_PERCENT:
         return {
             "direction": "WAIT",
             "quality_score": 0,
-            "price": price,
+            "price": round(price, 8),
             "atr": round(current_atr, 8),
             "atr_percent": round(atr_percent, 4),
             "adx": round(current_adx, 2),
             "message": "Volatility too high",
             "analysis_status": "completed"
         }
+
+    # EMA50 slope confirmation
+    ema50_slope_percent = (
+        (current_ema50 - previous_ema50)
+        / previous_ema50
+    ) * 100
+
+    buy_slope_confirmed = ema50_slope_percent > 0
+    sell_slope_confirmed = ema50_slope_percent < 0
 
     buy = 0
     sell = 0
@@ -328,13 +351,17 @@ def analyze_market(candles):
         sell += 2
 
     # 4. Bollinger position
-    if current_middle < price < current_upper:
-        if current_ema20 > current_ema50:
-            buy += 1
+    if (
+        current_middle < price < current_upper
+        and current_ema20 > current_ema50
+    ):
+        buy += 1
 
-    elif current_lower < price < current_middle:
-        if current_ema20 < current_ema50:
-            sell += 1
+    elif (
+        current_lower < price < current_middle
+        and current_ema20 < current_ema50
+    ):
+        sell += 1
 
     # Initial decision
     if buy >= 4 and buy >= sell + 2:
@@ -348,34 +375,53 @@ def analyze_market(candles):
 
     winning_score = max(buy, sell)
 
-    quality_score = round(
-        (winning_score / 6) * 100
+    quality_score = min(
+        round((winning_score / 6) * 100),
+        100
     )
 
-    # ADX trend-strength filter
-    if direction != "WAIT":
+    rejection_message = None
+
+    # Trend-strength and direction filters
+    if direction == "BUY":
 
         if current_adx < MIN_ADX:
             direction = "WAIT"
             rejection_message = "Trend strength is too weak"
 
-        elif direction == "BUY" and current_plus_di <= current_minus_di:
+        elif current_plus_di <= current_minus_di:
             direction = "WAIT"
-            rejection_message = "Directional movement does not confirm BUY"
+            rejection_message = (
+                "Directional movement does not confirm BUY"
+            )
 
-        elif direction == "SELL" and current_minus_di <= current_plus_di:
+        elif not buy_slope_confirmed:
             direction = "WAIT"
-            rejection_message = "Directional movement does not confirm SELL"
+            rejection_message = (
+                "EMA50 slope does not confirm BUY"
+            )
 
-        else:
-            rejection_message = None
+    elif direction == "SELL":
 
-    else:
-        rejection_message = None
+        if current_adx < MIN_ADX:
+            direction = "WAIT"
+            rejection_message = "Trend strength is too weak"
+
+        elif current_minus_di <= current_plus_di:
+            direction = "WAIT"
+            rejection_message = (
+                "Directional movement does not confirm SELL"
+            )
+
+        elif not sell_slope_confirmed:
+            direction = "WAIT"
+            rejection_message = (
+                "EMA50 slope does not confirm SELL"
+            )
 
     result = {
         "direction": direction,
-        "quality_score": min(quality_score, 100),
+        "quality_score": quality_score,
         "price": round(price, 8),
 
         "rsi": round(current_rsi, 2),
@@ -383,6 +429,10 @@ def analyze_market(candles):
         "ema20": round(current_ema20, 8),
         "ema50": round(current_ema50, 8),
         "ema200": round(current_ema200, 8),
+
+        "ema50_slope_percent": round(
+            ema50_slope_percent, 5
+        ),
 
         "macd": round(current_macd, 8),
         "macd_signal": round(current_macd_signal, 8),

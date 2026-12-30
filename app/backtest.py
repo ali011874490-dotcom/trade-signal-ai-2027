@@ -46,6 +46,7 @@ def valid_candle(candle):
 
 def simulate_target(
     candles,
+    symbol,
     target_index,
     min_quality,
     fee_rate,
@@ -63,7 +64,7 @@ def simulate_target(
         history = candles[:i + 1]
 
         try:
-            signal = generate_signal("BACKTEST", history)
+            signal = generate_signal(symbol, history)
 
             if not isinstance(signal, dict):
                 i += 1
@@ -364,8 +365,14 @@ def run_backtest(
     min_quality=MIN_BACKTEST_QUALITY,
     fee_rate=0.0005,
     slippage_rate=DEFAULT_SLIPPAGE,
-    max_entry_deviation=MAX_ENTRY_DEVIATION
+    max_entry_deviation=MAX_ENTRY_DEVIATION,
+    symbol="BACKTEST"
 ):
+    if not isinstance(symbol, str) or not symbol.strip():
+        return {"error": "Invalid symbol"}
+
+    symbol = symbol.strip().upper()
+
     if not isinstance(candles, list) or len(candles) < MIN_CANDLES:
         return {"error": "Need at least 220 candles"}
 
@@ -405,6 +412,7 @@ def run_backtest(
 
         results[target_name] = simulate_target(
             candles=candles,
+            symbol=symbol,
             target_index=target_index,
             min_quality=min_quality,
             fee_rate=fee_rate,
@@ -413,6 +421,7 @@ def run_backtest(
         )
 
     return {
+        "symbol": symbol,
         "minimum_quality": min_quality,
         "fee_rate_per_side": fee_rate,
         "slippage_rate_per_side": slippage_rate,

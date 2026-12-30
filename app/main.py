@@ -1,5 +1,8 @@
 
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
 from app.market_data import get_market_prices
 from app.signal_service import scan_markets
@@ -22,13 +25,22 @@ app = FastAPI(
 BACKTEST_CANDLE_LIMIT = 700
 DEFAULT_MIN_QUALITY = 83
 
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_FILE = BASE_DIR / "index.html"
+
 
 @app.get("/")
 def home():
-    return {
-        "app": "Trade Signal AI",
-        "status": "running"
-    }
+    if not INDEX_FILE.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="index.html not found"
+        )
+
+    return FileResponse(
+        INDEX_FILE,
+        media_type="text/html"
+    )
 
 
 @app.get("/health")

@@ -280,4 +280,4 @@ async def get_market_prices():
         "forex": forex,
         "gold": gold,
         "silver": silver
-    }
+    } 

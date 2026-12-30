@@ -16,6 +16,10 @@ MAX_EMA20_DISTANCE_ATR = 1.5
 SILVER_MIN_ADX = 25
 SILVER_MIN_DI_GAP = 5
 
+# Forex quality scoring
+FOREX_MIN_ADX = 20
+FOREX_MIN_DI_GAP = 3
+
 
 def is_silver_symbol(symbol):
     if not symbol:
@@ -30,6 +34,37 @@ def is_silver_symbol(symbol):
     )
 
     return normalized in ("XAGUSD", "XAGUSDT")
+
+
+def is_forex_symbol(symbol):
+    if not symbol:
+        return False
+
+    normalized = (
+        str(symbol)
+        .upper()
+        .replace("/", "")
+        .replace("-", "")
+        .replace("_", "")
+        .strip()
+    )
+
+    currencies = {
+        "USD", "EUR", "GBP", "JPY",
+        "CHF", "CAD", "AUD", "NZD"
+    }
+
+    if len(normalized) != 6:
+        return False
+
+    base = normalized[:3]
+    quote = normalized[3:]
+
+    return (
+        base in currencies
+        and quote in currencies
+        and base != quote
+    )
 
 
 def clamp(value, minimum=0, maximum=100):
@@ -154,30 +189,24 @@ def calculate_silver_quality(
     candle_body_atr,
     ema_distance_atr
 ):
-    # Indicator agreement: 60% of final score
     indicator_component = clamp(indicator_score)
 
-    # ADX strength: 25 to 40
     adx_component = clamp(
         ((adx - 25) / 15) * 100
     )
 
-    # Directional movement gap: 5 to 20
     di_component = clamp(
         ((di_gap - 5) / 15) * 100
     )
 
-    # EMA50 slope strength
     slope_component = clamp(
         (abs(ema_slope_percent) / 0.20) * 100
     )
 
-    # Candle body strength relative to ATR
     candle_component = clamp(
         (candle_body_atr / 0.50) * 100
     )
 
-    # Prefer price not too far from EMA20
     distance_component = clamp(
         (1 - (ema_distance_atr / MAX_EMA20_DISTANCE_ATR))
         * 100
@@ -210,12 +239,78 @@ def calculate_silver_quality(
     }
 
 
+def calculate_forex_quality(
+    indicator_score,
+    adx,
+    di_gap,
+    ema_slope_percent,
+    candle_body_atr,
+    ema_distance_atr
+):
+    # Indicator agreement: 50% of final score
+    indicator_component = clamp(indicator_score)
+
+    # ADX strength: 20 to 35
+    adx_component = clamp(
+        ((adx - FOREX_MIN_ADX) / 15) * 100
+    )
+
+    # Directional movement gap: 3 to 15
+    di_component = clamp(
+        ((di_gap - FOREX_MIN_DI_GAP) / 12) * 100
+    )
+
+    # EMA50 slope strength: 0.02% to 0.12%
+    slope_component = clamp(
+        ((abs(ema_slope_percent) - 0.02) / 0.10) * 100
+    )
+
+    # Candle body strength relative to ATR
+    candle_component = clamp(
+        ((candle_body_atr - 0.15) / 0.45) * 100
+    )
+
+    # Prefer price close to EMA20
+    distance_component = clamp(
+        (1 - (
+            ema_distance_atr / MAX_EMA20_DISTANCE_ATR
+        )) * 100
+    )
+
+    confirmation_component = (
+        adx_component
+        + di_component
+        + slope_component
+        + candle_component
+        + distance_component
+    ) / 5
+
+    final_score = (
+        indicator_component * 0.50
+        + confirmation_component * 0.50
+    )
+
+    return {
+        "quality_score": int(round(clamp(final_score))),
+        "indicator_score": int(round(indicator_component)),
+        "confirmation_score": int(
+            round(confirmation_component)
+        ),
+        "adx_strength_score": int(round(adx_component)),
+        "di_strength_score": int(round(di_component)),
+        "ema_slope_score": int(round(slope_component)),
+        "candle_strength_score": int(round(candle_component)),
+        "ema_distance_score": int(round(distance_component))
+    }
+
+
 def analyze_market(candles, symbol=None):
 
     if not isinstance(candles, list) or len(candles) < 220:
         return {"error": "Need at least 220 candles"}
 
     silver_mode = is_silver_symbol(symbol)
+    forex_mode = is_forex_symbol(symbol)
 
     df = pd.DataFrame(candles)
 
@@ -369,6 +464,10 @@ def analyze_market(candles, symbol=None):
             result["raw_quality_score"] = 0
             result["silver_filter_applied"] = True
 
+        if forex_mode:
+            result["raw_quality_score"] = 0
+            result["forex_filter_applied"] = True
+
         return result
 
     ema50_slope_percent = (
@@ -468,6 +567,7 @@ def analyze_market(candles, symbol=None):
 
     quality_score = raw_quality_score
     silver_quality_details = None
+    forex_quality_details = None
     rejection_message = None
 
     if direction == "BUY":
@@ -563,6 +663,23 @@ def analyze_market(candles, symbol=None):
         else:
             quality_score = 0
 
+    elif forex_mode:
+
+        if direction in ("BUY", "SELL"):
+            forex_quality_details = calculate_forex_quality(
+                indicator_score=raw_quality_score,
+                adx=current_adx,
+                di_gap=di_gap,
+                ema_slope_percent=ema50_slope_percent,
+                candle_body_atr=candle_body_atr,
+                ema_distance_atr=ema20_distance_atr
+            )
+
+            quality_score = forex_quality_details["quality_score"]
+
+        else:
+            quality_score = 0
+
     result = {
         "direction": direction,
         "quality_score": quality_score,
@@ -617,6 +734,15 @@ def analyze_market(candles, symbol=None):
         if silver_quality_details:
             result["silver_quality_details"] = (
                 silver_quality_details
+            )
+
+    if forex_mode:
+        result["raw_quality_score"] = raw_quality_score
+        result["forex_filter_applied"] = True
+
+        if forex_quality_details:
+            result["forex_quality_details"] = (
+                forex_quality_details
             )
 
     if rejection_message:

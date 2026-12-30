@@ -1,6 +1,7 @@
 
 import os
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -11,6 +12,16 @@ from dukascopy_python import instruments as duka_instruments
 KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
 KRAKEN_PAIRS = "https://api.kraken.com/0/public/AssetPairs"
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
+
+# Cache settings
+CACHE_TTL_SECONDS = 300
+TWELVE_DATA_MIN_REQUEST_INTERVAL = 8
+
+_candle_cache = {}
+_cache_lock = asyncio.Lock()
+
+_last_twelve_request = 0.0
+_twelve_lock = asyncio.Lock()
 
 
 def utc_now():
@@ -117,6 +128,67 @@ def validate_candle(candle):
         return None
 
 
+async def get_cached_candles(cache_key):
+    async with _cache_lock:
+        cached = _candle_cache.get(cache_key)
+
+        if cached is None:
+            return None
+
+        saved_at, candles = cached
+
+        if time.monotonic() - saved_at > CACHE_TTL_SECONDS:
+            _candle_cache.pop(cache_key, None)
+            return None
+
+        return [dict(candle) for candle in candles]
+
+
+async def save_cached_candles(cache_key, candles):
+    async with _cache_lock:
+        _candle_cache[cache_key] = (
+            time.monotonic(),
+            [dict(candle) for candle in candles]
+        )
+
+
+async def request_twelve_data(params):
+    global _last_twelve_request
+
+    async with _twelve_lock:
+        elapsed = time.monotonic() - _last_twelve_request
+
+        wait_time = (
+            TWELVE_DATA_MIN_REQUEST_INTERVAL - elapsed
+        )
+
+        if wait_time > 0:
+            await asyncio.sleep(wait_time)
+
+        _last_twelve_request = time.monotonic()
+
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.get(
+                TWELVE_DATA_URL,
+                params=params
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+    if "values" not in data:
+        message = data.get(
+            "message",
+            data.get("status", "Candle data unavailable")
+        )
+
+        raise ValueError(
+            f"Twelve Data error: {message}"
+        )
+
+    return data
+
+
 async def get_crypto_candles(
     symbol="BTCUSDT",
     interval="1h",
@@ -206,7 +278,6 @@ async def get_crypto_candles(
             tz=timezone.utc
         )
 
-        # Exclude candles that are not fully completed.
         if (
             timestamp.timestamp() + interval_seconds
             > now.timestamp()
@@ -252,41 +323,38 @@ async def get_forex_candles(
     if limit < 200:
         raise ValueError("At least 200 candles are required")
 
+    cache_key = (
+        "twelve_data",
+        symbol.upper(),
+        interval,
+        limit
+    )
+
+    cached = await get_cached_candles(cache_key)
+
+    if cached is not None:
+        return cached
+
     interval_minutes = convert_interval(interval)
     interval_seconds = interval_minutes * 60
 
-    async with httpx.AsyncClient(timeout=30) as client:
-
-        response = await client.get(
-            TWELVE_DATA_URL,
-            params={
-                "symbol": symbol,
-                "interval": interval,
-                "outputsize": min(limit + 5, 5000),
-                "timezone": "UTC",
-                "apikey": api_key
-            }
-        )
-
-        response.raise_for_status()
-        data = response.json()
-
-    if "values" not in data:
-        raise ValueError(
-            f"Twelve Data error: {data.get('message', 'Candle data unavailable')}"
-        )
+    data = await request_twelve_data({
+        "symbol": symbol,
+        "interval": interval,
+        "outputsize": min(limit + 5, 5000),
+        "timezone": "UTC",
+        "apikey": api_key
+    })
 
     values = data["values"]
     now = utc_now()
     candles = []
 
-    # Twelve Data normally returns newest candles first.
     for item in reversed(values):
 
         try:
             timestamp = parse_timestamp(item["datetime"])
 
-            # Exclude the current incomplete candle.
             if (
                 timestamp.timestamp() + interval_seconds
                 > now.timestamp()
@@ -307,7 +375,12 @@ async def get_forex_candles(
             if valid:
                 candles.append(valid)
 
-        except (KeyError, TypeError, ValueError, OverflowError):
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError
+        ):
             continue
 
     candles = candles[-limit:]
@@ -316,6 +389,8 @@ async def get_forex_candles(
         raise ValueError(
             f"Only {len(candles)} completed valid candles available"
         )
+
+    await save_cached_candles(cache_key, candles)
 
     return candles
 
@@ -396,7 +471,6 @@ async def get_silver_candles(
         try:
             timestamp = parse_timestamp(index)
 
-            # Exclude the current incomplete hourly candle.
             if (
                 timestamp.timestamp() + 3600
                 > now.timestamp()
@@ -417,7 +491,12 @@ async def get_silver_candles(
             if valid:
                 candles.append(valid)
 
-        except (KeyError, TypeError, ValueError, OverflowError):
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError
+        ):
             continue
 
     candles = candles[-limit:]

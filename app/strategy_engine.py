@@ -25,20 +25,16 @@ def calculate_rsi(close, period=14):
 
     rsi = 100 - (100 / (1 + rs))
 
-    # Handle markets with no losses or no gains.
     rsi = rsi.mask(
-        (avg_loss == 0) & (avg_gain > 0),
-        100
+        (avg_loss == 0) & (avg_gain > 0), 100
     )
 
     rsi = rsi.mask(
-        (avg_gain == 0) & (avg_loss > 0),
-        0
+        (avg_gain == 0) & (avg_loss > 0), 0
     )
 
     rsi = rsi.mask(
-        (avg_gain == 0) & (avg_loss == 0),
-        50
+        (avg_gain == 0) & (avg_loss == 0), 50
     )
 
     return rsi
@@ -46,49 +42,44 @@ def calculate_rsi(close, period=14):
 
 def analyze_market(candles):
 
+    if not isinstance(candles, list) or len(candles) < 220:
+        return {"error": "Need at least 220 candles"}
+
     df = pd.DataFrame(candles)
 
-    required = ["close", "high", "low"]
+    required = ["open", "close", "high", "low"]
 
     if not all(col in df.columns for col in required):
         return {"error": "Invalid candle data"}
 
-    if len(df) < 200:
-        return {"error": "Need at least 200 candles"}
+    for col in required:
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
 
-    close = pd.to_numeric(
-        df["close"],
-        errors="coerce"
-    )
-
-    high = pd.to_numeric(
-        df["high"],
-        errors="coerce"
-    )
-
-    low = pd.to_numeric(
-        df["low"],
-        errors="coerce"
-    )
-
-    if not (
-        np.isfinite(close).all()
-        and np.isfinite(high).all()
-        and np.isfinite(low).all()
-        and (close > 0).all()
-        and (high > 0).all()
-        and (low > 0).all()
-    ):
+    if not np.isfinite(
+        df[required].to_numpy(dtype=float)
+    ).all():
         return {"error": "Invalid market prices"}
 
+    if (df[required] <= 0).any().any():
+        return {"error": "Market prices must be positive"}
+
     if not (
-        (high >= low).all()
-        and (high >= close).all()
-        and (low <= close).all()
+        (df["high"] >= df["low"]).all()
+        and (df["high"] >= df["open"]).all()
+        and (df["high"] >= df["close"]).all()
+        and (df["low"] <= df["open"]).all()
+        and (df["low"] <= df["close"]).all()
     ):
         return {"error": "Invalid candle high/low values"}
 
-    # Exponential moving averages
+    close = df["close"]
+    high = df["high"]
+    low = df["low"]
+
+    # Moving averages
     ema20 = close.ewm(
         span=20,
         adjust=False
@@ -104,7 +95,7 @@ def analyze_market(candles):
         adjust=False
     ).mean()
 
-    # Relative Strength Index
+    # RSI
     rsi = calculate_rsi(close)
 
     # MACD
@@ -125,21 +116,37 @@ def analyze_market(candles):
         adjust=False
     ).mean()
 
-    macd_histogram = macd - macd_signal
+    histogram = macd - macd_signal
 
     # Bollinger Bands
-    middle = close.rolling(
-        window=20
-    ).mean()
+    middle = close.rolling(20).mean()
 
-    std = close.rolling(
-        window=20
-    ).std(ddof=0)
+    std = close.rolling(20).std(ddof=0)
 
     upper = middle + (2 * std)
     lower = middle - (2 * std)
 
-    current_price = float(close.iloc[-1])
+    # Average True Range
+    previous_close = close.shift(1)
+
+    true_range = pd.concat(
+        [
+            high - low,
+            (high - previous_close).abs(),
+            (low - previous_close).abs()
+        ],
+        axis=1
+    ).max(axis=1)
+
+    atr = true_range.ewm(
+        alpha=1 / 14,
+        adjust=False,
+        min_periods=14
+    ).mean()
+
+    # Latest values
+    price = float(close.iloc[-1])
+
     current_rsi = float(rsi.iloc[-1])
 
     current_ema20 = float(ema20.iloc[-1])
@@ -148,13 +155,15 @@ def analyze_market(candles):
 
     current_macd = float(macd.iloc[-1])
     current_macd_signal = float(macd_signal.iloc[-1])
-    current_histogram = float(macd_histogram.iloc[-1])
+    current_histogram = float(histogram.iloc[-1])
 
     current_upper = float(upper.iloc[-1])
-    current_lower = float(lower.iloc[-1])
     current_middle = float(middle.iloc[-1])
+    current_lower = float(lower.iloc[-1])
 
-    if not np.isfinite([
+    current_atr = float(atr.iloc[-1])
+
+    values = [
         current_rsi,
         current_ema20,
         current_ema50,
@@ -163,35 +172,55 @@ def analyze_market(candles):
         current_macd_signal,
         current_histogram,
         current_upper,
+        current_middle,
         current_lower,
-        current_middle
-    ]).all():
+        current_atr
+    ]
+
+    if not np.isfinite(values).all():
         return {"error": "Indicator calculation unavailable"}
+
+    if current_atr <= 0:
+        return {"error": "Invalid volatility calculation"}
+
+    # Volatility filter
+    atr_percent = (current_atr / price) * 100
+
+    if atr_percent > 5:
+        return {
+            "direction": "WAIT",
+            "quality_score": 0,
+            "price": price,
+            "message": "Volatility too high",
+            "analysis_status": "completed"
+        }
 
     buy = 0
     sell = 0
 
-    # Strategy 1: EMA trend alignment (2 points)
+    # 1. Main trend
     if (
         current_ema20 > current_ema50
         and current_ema50 > current_ema200
+        and price > current_ema20
     ):
         buy += 2
 
     elif (
         current_ema20 < current_ema50
         and current_ema50 < current_ema200
+        and price < current_ema20
     ):
         sell += 2
 
-    # Strategy 2: RSI momentum (1 point)
-    if 50 < current_rsi < 70:
+    # 2. RSI momentum
+    if 52 <= current_rsi <= 68:
         buy += 1
 
-    elif 30 < current_rsi < 50:
+    elif 32 <= current_rsi <= 48:
         sell += 1
 
-    # Strategy 3: MACD momentum (2 points)
+    # 3. MACD confirmation
     if (
         current_macd > current_macd_signal
         and current_histogram > 0
@@ -204,14 +233,16 @@ def analyze_market(candles):
     ):
         sell += 2
 
-    # Strategy 4: Bollinger Bands (1 point)
-    if current_price > current_upper:
-        buy += 1
+    # 4. Bollinger position
+    if current_middle < price < current_upper:
+        if current_ema20 > current_ema50:
+            buy += 1
 
-    elif current_price < current_lower:
-        sell += 1
+    elif current_lower < price < current_middle:
+        if current_ema20 < current_ema50:
+            sell += 1
 
-    # Determine signal direction
+    # Final decision
     if buy >= 4 and buy >= sell + 2:
         direction = "BUY"
 
@@ -230,13 +261,13 @@ def analyze_market(candles):
     return {
         "direction": direction,
         "quality_score": min(quality_score, 100),
-        "price": current_price,
+        "price": round(price, 8),
 
         "rsi": round(current_rsi, 2),
 
-        "ema20": round(current_ema20, 6),
-        "ema50": round(current_ema50, 6),
-        "ema200": round(current_ema200, 6),
+        "ema20": round(current_ema20, 8),
+        "ema50": round(current_ema50, 8),
+        "ema200": round(current_ema200, 8),
 
         "macd": round(current_macd, 8),
         "macd_signal": round(current_macd_signal, 8),
@@ -245,6 +276,9 @@ def analyze_market(candles):
         "bollinger_upper": round(current_upper, 8),
         "bollinger_middle": round(current_middle, 8),
         "bollinger_lower": round(current_lower, 8),
+
+        "atr": round(current_atr, 8),
+        "atr_percent": round(atr_percent, 4),
 
         "buy_score": buy,
         "sell_score": sell,

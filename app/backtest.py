@@ -1,27 +1,30 @@
 
+import math
+
 from app.signal_engine import generate_signal
 
 
 MIN_BACKTEST_QUALITY = 83
+MIN_CANDLES = 220
+START_INDEX = MIN_CANDLES - 1
 
-# أقصى انحراف مسموح بين سعر الإشارة وسعر الدخول الفعلي
-MAX_ENTRY_DEVIATION = 0.002  # 0.2%
-
-# الانزلاق السعري لكل عملية تنفيذ
-DEFAULT_SLIPPAGE = 0.0002  # 0.02%
+MAX_ENTRY_DEVIATION = 0.002
+DEFAULT_SLIPPAGE = 0.0002
 
 
 def valid_candle(candle):
     try:
-        open_price = float(candle["open"])
-        high = float(candle["high"])
-        low = float(candle["low"])
-        close = float(candle["close"])
+        values = [
+            float(candle["open"]),
+            float(candle["high"]),
+            float(candle["low"]),
+            float(candle["close"])
+        ]
 
-        values = [open_price, high, low, close]
-
-        if any(value <= 0 for value in values):
+        if not all(math.isfinite(v) and v > 0 for v in values):
             return False
+
+        open_price, high, low, close = values
 
         if high < max(open_price, close, low):
             return False
@@ -42,19 +45,33 @@ def run_backtest(
     slippage_rate=DEFAULT_SLIPPAGE,
     max_entry_deviation=MAX_ENTRY_DEVIATION
 ):
-    if not isinstance(candles, list) or len(candles) < 220:
+    if not isinstance(candles, list) or len(candles) < MIN_CANDLES:
         return {"error": "Need at least 220 candles"}
 
-    if not isinstance(min_quality, (int, float)) or not 0 <= min_quality <= 100:
+    parameters = [
+        min_quality,
+        fee_rate,
+        slippage_rate,
+        max_entry_deviation
+    ]
+
+    if not all(
+        isinstance(v, (int, float))
+        and math.isfinite(v)
+        for v in parameters
+    ):
+        return {"error": "Invalid numeric parameters"}
+
+    if not 0 <= min_quality <= 100:
         return {"error": "min_quality must be between 0 and 100"}
 
-    if not isinstance(fee_rate, (int, float)) or fee_rate < 0:
+    if fee_rate < 0:
         return {"error": "fee_rate cannot be negative"}
 
-    if not isinstance(slippage_rate, (int, float)) or not 0 <= slippage_rate < 1:
+    if not 0 <= slippage_rate < 1:
         return {"error": "Invalid slippage_rate"}
 
-    if not isinstance(max_entry_deviation, (int, float)) or not 0 <= max_entry_deviation < 1:
+    if not 0 <= max_entry_deviation < 1:
         return {"error": "Invalid max_entry_deviation"}
 
     for candle in candles:
@@ -63,34 +80,56 @@ def run_backtest(
 
     trades = []
     rejected_entries = 0
-    i = 200
+    same_candle_stop_first_count = 0
+
+    i = START_INDEX
 
     while i < len(candles) - 1:
+
         history = candles[:i + 1]
 
         try:
             signal = generate_signal("BACKTEST", history)
-        except Exception:
-            i += 1
-            continue
 
-        direction = signal.get("direction")
-        quality = signal.get("quality_score", 0)
+            if not isinstance(signal, dict):
+                i += 1
+                continue
 
-        if direction not in ("BUY", "SELL") or quality < min_quality:
-            i += 1
-            continue
+            direction = signal.get("direction")
+            quality = float(signal.get("quality_score", 0))
 
-        try:
+            if not math.isfinite(quality):
+                i += 1
+                continue
+
+            if direction not in ("BUY", "SELL") or quality < min_quality:
+                i += 1
+                continue
+
             signal_entry = float(signal["entry_price"])
             signal_stop = float(signal["stop_loss"])
-            signal_target = float(signal["take_profit"][0])
+
+            take_profits = signal["take_profit"]
+
+            if not isinstance(take_profits, (list, tuple)) or not take_profits:
+                i += 1
+                continue
+
+            signal_target = float(take_profits[0])
             next_open = float(candles[i + 1]["open"])
+
         except (KeyError, TypeError, ValueError, IndexError):
             i += 1
             continue
 
-        if min(signal_entry, signal_stop, signal_target, next_open) <= 0:
+        prices = [
+            signal_entry,
+            signal_stop,
+            signal_target,
+            next_open
+        ]
+
+        if not all(math.isfinite(v) and v > 0 for v in prices):
             i += 1
             continue
 
@@ -101,21 +140,22 @@ def run_backtest(
             i += 1
             continue
 
-        # محاكاة انزلاق سعر الدخول
         if direction == "BUY":
-            entry = next_open * (1 + slippage_rate)
             risk_distance = signal_entry - signal_stop
             reward_distance = signal_target - signal_entry
+
+            entry = next_open * (1 + slippage_rate)
+
         else:
-            entry = next_open * (1 - slippage_rate)
             risk_distance = signal_stop - signal_entry
             reward_distance = signal_entry - signal_target
+
+            entry = next_open * (1 - slippage_rate)
 
         if risk_distance <= 0 or reward_distance <= 0:
             i += 1
             continue
 
-        # الحفاظ على مسافات الوقف والهدف الأصلية
         if direction == "BUY":
             stop = entry - risk_distance
             target = entry + reward_distance
@@ -128,10 +168,11 @@ def run_backtest(
             continue
 
         exit_price = None
-        result = "OPEN"
+        exit_reason = "END_OF_DATA"
         exit_index = len(candles) - 1
 
         for j in range(i + 1, len(candles)):
+
             candle = candles[j]
 
             open_price = float(candle["open"])
@@ -139,74 +180,102 @@ def run_backtest(
             low = float(candle["low"])
 
             if direction == "BUY":
+
                 if open_price <= stop:
                     exit_price = open_price
-                    result = "LOSS"
+                    exit_reason = "STOP_LOSS"
                     exit_index = j
                     break
 
                 if open_price >= target:
-                    exit_price = open_price
-                    result = "WIN"
-                    exit_index = j
-                    break
-
-                if low <= stop:
-                    exit_price = stop
-                    result = "LOSS"
-                    exit_index = j
-                    break
-
-                if high >= target:
                     exit_price = target
-                    result = "WIN"
+                    exit_reason = "TAKE_PROFIT"
+                    exit_index = j
+                    break
+
+                hit_stop = low <= stop
+                hit_target = high >= target
+
+                if hit_stop and hit_target:
+                    exit_price = stop
+                    exit_reason = "STOP_LOSS"
+                    exit_index = j
+                    same_candle_stop_first_count += 1
+                    break
+
+                if hit_stop:
+                    exit_price = stop
+                    exit_reason = "STOP_LOSS"
+                    exit_index = j
+                    break
+
+                if hit_target:
+                    exit_price = target
+                    exit_reason = "TAKE_PROFIT"
                     exit_index = j
                     break
 
             else:
+
                 if open_price >= stop:
                     exit_price = open_price
-                    result = "LOSS"
+                    exit_reason = "STOP_LOSS"
                     exit_index = j
                     break
 
                 if open_price <= target:
-                    exit_price = open_price
-                    result = "WIN"
-                    exit_index = j
-                    break
-
-                if high >= stop:
-                    exit_price = stop
-                    result = "LOSS"
-                    exit_index = j
-                    break
-
-                if low <= target:
                     exit_price = target
-                    result = "WIN"
+                    exit_reason = "TAKE_PROFIT"
                     exit_index = j
                     break
 
-        if exit_price is None:
+                hit_stop = high >= stop
+                hit_target = low <= target
+
+                if hit_stop and hit_target:
+                    exit_price = stop
+                    exit_reason = "STOP_LOSS"
+                    exit_index = j
+                    same_candle_stop_first_count += 1
+                    break
+
+                if hit_stop:
+                    exit_price = stop
+                    exit_reason = "STOP_LOSS"
+                    exit_index = j
+                    break
+
+                if hit_target:
+                    exit_price = target
+                    exit_reason = "TAKE_PROFIT"
+                    exit_index = j
+                    break
+
+        is_open = exit_price is None
+
+        if is_open:
             exit_price = float(candles[-1]["close"])
-            result = "OPEN"
-
-        # تطبيق انزلاق الخروج في الاتجاه غير المناسب للصفقة
-        if direction == "BUY":
-            exit_price *= (1 - slippage_rate)
-            gross_return = (exit_price - entry) / entry
-            risk_reward = reward_distance / risk_distance
         else:
-            exit_price *= (1 + slippage_rate)
-            gross_return = (entry - exit_price) / entry
-            risk_reward = reward_distance / risk_distance
+            # انزلاق سعري عند الخروج فقط للصفقات المغلقة
+            if direction == "BUY":
+                exit_price *= (1 - slippage_rate)
+            else:
+                exit_price *= (1 + slippage_rate)
 
-        # رسوم الدخول والخروج
-        if result == "OPEN":
+        if direction == "BUY":
+            gross_return = (exit_price - entry) / entry
+        else:
+            gross_return = (entry - exit_price) / entry
+
+        # الصفقة المفتوحة تخصم رسوم الدخول فقط
+        if is_open:
             net_return = gross_return - fee_rate
+            result = "OPEN"
         else:
             net_return = gross_return - (fee_rate * 2)
+            result = "WIN" if net_return > 0 else "LOSS"
+
+        risk_reward = reward_distance / risk_distance
 
         trades.append({
             "direction": direction,
@@ -214,17 +283,19 @@ def run_backtest(
             "stop_loss": round(stop, 8),
             "take_profit": round(target, 8),
             "exit": round(exit_price, 8),
-            "quality_score": quality,
+            "quality_score": round(quality, 2),
             "risk_reward": round(risk_reward, 2),
             "entry_deviation_percent": round(deviation * 100, 4),
+            "exit_reason": exit_reason,
             "result": result,
+            "gross_profit_percent": round(gross_return * 100, 4),
             "profit_percent": round(net_return * 100, 4)
         })
 
-        if result == "OPEN":
+        if is_open:
             break
 
-        # لا نفتح صفقة جديدة قبل إغلاق الحالية
+        # لا نفتح صفقة جديدة قبل إغلاق الصفقة الحالية
         i = exit_index + 1
 
     closed = [
@@ -239,12 +310,12 @@ def run_backtest(
 
     wins = [
         trade for trade in closed
-        if trade["profit_percent"] > 0
+        if trade["result"] == "WIN"
     ]
 
     losses = [
         trade for trade in closed
-        if trade["profit_percent"] <= 0
+        if trade["result"] == "LOSS"
     ]
 
     win_rate = (
@@ -253,11 +324,23 @@ def run_backtest(
     )
 
     total_return = 1.0
+    equity = 1.0
+    peak_equity = 1.0
+    max_drawdown = 0.0
 
     for trade in closed:
-        total_return *= (
-            1 + trade["profit_percent"] / 100
-        )
+
+        equity *= 1 + trade["profit_percent"] / 100
+
+        peak_equity = max(peak_equity, equity)
+
+        drawdown = (
+            (peak_equity - equity) / peak_equity
+        ) * 100
+
+        max_drawdown = max(max_drawdown, drawdown)
+
+    total_return = equity
 
     gross_wins = sum(
         trade["profit_percent"] for trade in wins
@@ -282,12 +365,17 @@ def run_backtest(
         if losses else 0
     )
 
+    open_profit = sum(
+        trade["profit_percent"] for trade in open_trades
+    )
+
     return {
         "minimum_quality": min_quality,
         "total_trades": len(trades),
         "closed_trades": len(closed),
         "open_trades": len(open_trades),
         "rejected_entries": rejected_entries,
+        "same_candle_stop_first_count": same_candle_stop_first_count,
         "winning_trades": len(wins),
         "losing_trades": len(losses),
         "win_rate": round(win_rate, 2),
@@ -300,9 +388,8 @@ def run_backtest(
         ),
         "average_win_percent": round(average_win, 3),
         "average_loss_percent": round(average_loss, 3),
-        "open_trade_profit_percent": round(
-            sum(t["profit_percent"] for t in open_trades), 4
-        ),
+        "max_drawdown_percent": round(max_drawdown, 2),
+        "open_trade_profit_percent": round(open_profit, 4),
         "fee_rate_per_side": fee_rate,
         "slippage_rate_per_side": slippage_rate,
         "max_entry_deviation_percent": round(

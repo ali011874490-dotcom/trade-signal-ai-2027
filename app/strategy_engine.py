@@ -247,30 +247,24 @@ def calculate_forex_quality(
     candle_body_atr,
     ema_distance_atr
 ):
-    # Indicator agreement: 50% of final score
     indicator_component = clamp(indicator_score)
 
-    # ADX strength: 20 to 35
     adx_component = clamp(
         ((adx - FOREX_MIN_ADX) / 15) * 100
     )
 
-    # Directional movement gap: 3 to 15
     di_component = clamp(
         ((di_gap - FOREX_MIN_DI_GAP) / 12) * 100
     )
 
-    # EMA50 slope strength: 0.02% to 0.12%
     slope_component = clamp(
         ((abs(ema_slope_percent) - 0.02) / 0.10) * 100
     )
 
-    # Candle body strength relative to ATR
     candle_component = clamp(
         ((candle_body_atr - 0.15) / 0.45) * 100
     )
 
-    # Prefer price close to EMA20
     distance_component = clamp(
         (1 - (
             ema_distance_atr / MAX_EMA20_DISTANCE_ATR
@@ -596,7 +590,8 @@ def analyze_market(candles, symbol=None):
                 "EMA50 slope does not confirm BUY"
             )
 
-        elif not bullish_candle:
+        # Forex: candle direction is scored, not a hard rejection.
+        elif not bullish_candle and not forex_mode:
             direction = "WAIT"
             rejection_message = (
                 "Latest candle does not confirm BUY"
@@ -634,7 +629,8 @@ def analyze_market(candles, symbol=None):
                 "EMA50 slope does not confirm SELL"
             )
 
-        elif not bearish_candle:
+        # Forex: candle direction is scored, not a hard rejection.
+        elif not bearish_candle and not forex_mode:
             direction = "WAIT"
             rejection_message = (
                 "Latest candle does not confirm SELL"

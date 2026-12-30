@@ -21,7 +21,14 @@ def is_silver_symbol(symbol):
     if not symbol:
         return False
 
-    normalized = str(symbol).upper().replace("/", "").replace("-", "").strip()
+    normalized = (
+        str(symbol)
+        .upper()
+        .replace("/", "")
+        .replace("-", "")
+        .strip()
+    )
+
     return normalized in ("XAGUSD", "XAGUSDT")
 
 
@@ -279,7 +286,7 @@ def analyze_market(candles, symbol=None):
     atr_percent = (current_atr / price) * 100
 
     if atr_percent > MAX_ATR_PERCENT:
-        return {
+        result = {
             "direction": "WAIT",
             "quality_score": 0,
             "price": round(price, 8),
@@ -289,6 +296,12 @@ def analyze_market(candles, symbol=None):
             "message": "Volatility too high",
             "analysis_status": "completed"
         }
+
+        if silver_mode:
+            result["raw_quality_score"] = 0
+            result["silver_filter_applied"] = True
+
+        return result
 
     ema50_slope_percent = (
         (current_ema50 - previous_ema50)
@@ -376,10 +389,12 @@ def analyze_market(candles, symbol=None):
 
     winning_score = max(buy, sell)
 
-    quality_score = min(
+    raw_quality_score = min(
         round((winning_score / 6) * 100),
         100
     )
+
+    quality_score = raw_quality_score
 
     rejection_message = None
 
@@ -459,6 +474,11 @@ def analyze_market(candles, symbol=None):
                 "Price is too far above or below EMA20"
             )
 
+    # Silver: do not display a high quality score for a WAIT result.
+    # Keep the original indicator score separately for diagnostics.
+    if silver_mode and direction == "WAIT":
+        quality_score = min(raw_quality_score, 82)
+
     result = {
         "direction": direction,
         "quality_score": quality_score,
@@ -504,6 +524,9 @@ def analyze_market(candles, symbol=None):
 
         "analysis_status": "completed"
     }
+
+    if silver_mode:
+        result["raw_quality_score"] = raw_quality_score
 
     if rejection_message:
         result["message"] = rejection_message

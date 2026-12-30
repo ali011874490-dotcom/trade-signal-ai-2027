@@ -12,7 +12,7 @@ from app.signal_engine import generate_signal
 
 
 MAX_CANDLE_AGE_MINUTES = {
-    "crypto": 90,
+    "crypto": 150,
     "forex": 180,
     "metal": 180
 }
@@ -101,10 +101,6 @@ async def analyze_symbol(symbol, market):
         )
 
         result["market"] = market
-        result["status"] = result.get(
-            "status",
-            "generated"
-        )
 
         result["data_status"] = "fresh"
         result["last_candle_time"] = (

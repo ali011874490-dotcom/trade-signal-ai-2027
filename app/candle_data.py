@@ -1,6 +1,11 @@
 
 import os
+import asyncio
+from datetime import datetime, timedelta, timezone
+
 import httpx
+import dukascopy_python
+from dukascopy_python import instruments as duka_instruments
 
 
 KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
@@ -78,7 +83,6 @@ async def get_crypto_candles(
             )
 
         available_pairs = pairs_data.get("result", {})
-
         pair_key = None
 
         for key, pair_info in available_pairs.items():
@@ -196,11 +200,88 @@ async def get_forex_candles(
     ]
 
 
+async def get_silver_candles(
+    interval="1h",
+    limit=200
+):
+    if limit < 200:
+        raise ValueError("At least 200 candles are required")
+
+    if interval != "1h":
+        raise ValueError(
+            "Dukascopy silver candles currently support 1h only"
+        )
+
+    instrument = (
+        duka_instruments.INSTRUMENT_FX_METALS_XAG_USD
+    )
+
+    interval_value = dukascopy_python.INTERVAL_HOUR_1
+    offer_side = dukascopy_python.OFFER_SIDE_BID
+
+    end = datetime.now(timezone.utc).replace(
+        minute=0,
+        second=0,
+        microsecond=0
+    )
+
+    start = end - timedelta(hours=limit + 10)
+
+    df = await asyncio.to_thread(
+        dukascopy_python.fetch,
+        instrument,
+        interval_value,
+        offer_side,
+        start,
+        end
+    )
+
+    if df is None or df.empty:
+        raise ValueError("Dukascopy returned no silver candles")
+
+    if "timestamp" in df.columns:
+        df = df.set_index("timestamp")
+
+    df.columns = [
+        str(column).lower()
+        for column in df.columns
+    ]
+
+    required = ["open", "high", "low", "close"]
+
+    if not all(column in df.columns for column in required):
+        raise ValueError("Invalid Dukascopy candle format")
+
+    df = df.sort_index().tail(limit)
+
+    if len(df) < 200:
+        raise ValueError(
+            f"Dukascopy returned only {len(df)} silver candles"
+        )
+
+    return [
+        {
+            "open": float(row["open"]),
+            "high": float(row["high"]),
+            "low": float(row["low"]),
+            "close": float(row["close"]),
+            "volume": float(row.get("volume", 0) or 0)
+        }
+        for _, row in df.iterrows()
+    ]
+
+
 async def get_metal_candles(
     symbol="XAU/USD",
     interval="1h",
     limit=200
 ):
+    if symbol.upper().replace("/", "") == "XAGUSD":
+        return await get_silver_candles(
+            interval=interval,
+            limit=limit
+        )
+
     return await get_forex_candles(
         symbol=symbol,
         interval=interval,

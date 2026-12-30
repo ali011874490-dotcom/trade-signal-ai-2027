@@ -23,7 +23,11 @@ def convert_crypto_symbol(symbol):
     else:
         raise ValueError(f"Unsupported crypto symbol: {symbol}")
 
-    aliases = {"BTC": "XBT"}
+    aliases = {
+        "BTC": "XBT",
+        "DOGE": "XDG"
+    }
+
     return aliases.get(base, base)
 
 
@@ -213,7 +217,6 @@ async def get_silver_candles(
         microsecond=0
     )
 
-    # Request a longer historical period to cover market closures.
     lookback_hours = max(limit * 4, limit + 72)
     start = end - timedelta(hours=lookback_hours)
 

@@ -9,7 +9,6 @@ MIN_QUALITY_SCORE = 83
 
 EMA_SLOPE_LOOKBACK = 5
 MAX_ATR_PERCENT = 5
-
 MAX_EMA20_DISTANCE_ATR = 1.5
 
 # Silver-only filters
@@ -19,6 +18,14 @@ SILVER_MIN_DI_GAP = 5
 # Forex quality scoring
 FOREX_MIN_ADX = 20
 FOREX_MIN_DI_GAP = 3
+
+# Support and resistance settings
+SR_LOOKBACK = 100
+PIVOT_WINDOW = 3
+SR_MAX_LEVELS = 5
+
+# Breakout detection
+BREAKOUT_LOOKBACK = 3
 
 
 def is_silver_symbol(symbol):
@@ -208,8 +215,9 @@ def calculate_silver_quality(
     )
 
     distance_component = clamp(
-        (1 - (ema_distance_atr / MAX_EMA20_DISTANCE_ATR))
-        * 100
+        (1 - (
+            ema_distance_atr / MAX_EMA20_DISTANCE_ATR
+        )) * 100
     )
 
     confirmation_component = (
@@ -298,6 +306,232 @@ def calculate_forex_quality(
     }
 
 
+def calculate_support_resistance(
+    df,
+    lookback=SR_LOOKBACK
+):
+    """
+    Finds approximate support and resistance levels
+    using local price pivots.
+
+    These are analytical zones, not guaranteed
+    turning points.
+    """
+
+    recent = df.tail(lookback).reset_index(drop=True)
+
+    highs = recent["high"].to_numpy(dtype=float)
+    lows = recent["low"].to_numpy(dtype=float)
+
+    pivot_highs = []
+    pivot_lows = []
+
+    window = PIVOT_WINDOW
+
+    for i in range(window, len(recent) - window):
+
+        local_highs = highs[
+            i - window:i + window + 1
+        ]
+
+        local_lows = lows[
+            i - window:i + window + 1
+        ]
+
+        if highs[i] == max(local_highs):
+            pivot_highs.append(float(highs[i]))
+
+        if lows[i] == min(local_lows):
+            pivot_lows.append(float(lows[i]))
+
+    def merge_levels(levels):
+        if not levels:
+            return []
+
+        levels = sorted(levels)
+        groups = [[levels[0]]]
+
+        for level in levels[1:]:
+            previous_average = float(
+                np.mean(groups[-1])
+            )
+
+            tolerance = max(
+                abs(previous_average) * 0.001,
+                1e-12
+            )
+
+            if abs(level - previous_average) <= tolerance:
+                groups[-1].append(level)
+            else:
+                groups.append([level])
+
+        return [
+            float(np.mean(group))
+            for group in groups
+        ]
+
+    resistance_levels = merge_levels(pivot_highs)
+    support_levels = merge_levels(pivot_lows)
+
+    current_price = float(recent["close"].iloc[-1])
+
+    supports = sorted(
+        [
+            level for level in support_levels
+            if level < current_price
+        ],
+        reverse=True
+    )[:SR_MAX_LEVELS]
+
+    resistances = sorted(
+        [
+            level for level in resistance_levels
+            if level > current_price
+        ]
+    )[:SR_MAX_LEVELS]
+
+    nearest_support = supports[0] if supports else None
+    nearest_resistance = (
+        resistances[0] if resistances else None
+    )
+
+    return {
+        "support_levels": [
+            round(level, 8) for level in supports
+        ],
+        "resistance_levels": [
+            round(level, 8) for level in resistances
+        ],
+        "nearest_support": (
+            round(nearest_support, 8)
+            if nearest_support is not None else None
+        ),
+        "nearest_resistance": (
+            round(nearest_resistance, 8)
+            if nearest_resistance is not None else None
+        )
+    }
+
+
+def detect_market_trend(
+    price,
+    ema20,
+    ema50,
+    ema200,
+    adx,
+    plus_di,
+    minus_di
+):
+    if (
+        price > ema20 > ema50 > ema200
+        and plus_di > minus_di
+        and adx >= MIN_ADX
+    ):
+        return "UPTREND"
+
+    if (
+        price < ema20 < ema50 < ema200
+        and minus_di > plus_di
+        and adx >= MIN_ADX
+    ):
+        return "DOWNTREND"
+
+    if adx < MIN_ADX:
+        return "SIDEWAYS"
+
+    return "MIXED"
+
+
+def detect_breakout(
+    df,
+    support_resistance,
+    atr
+):
+    """
+    Detects possible recent breakouts and possible
+    false breakouts using closed candle data.
+    """
+
+    if len(df) < BREAKOUT_LOOKBACK + 2:
+        return {
+            "breakout": "NONE",
+            "false_breakout": False,
+            "message": "Not enough candles for breakout analysis"
+        }
+
+    recent = df.tail(BREAKOUT_LOOKBACK + 1)
+
+    previous = recent.iloc[:-1]
+    latest = recent.iloc[-1]
+
+    price = float(latest["close"])
+    latest_high = float(latest["high"])
+    latest_low = float(latest["low"])
+
+    previous_resistance = support_resistance.get(
+        "nearest_resistance"
+    )
+
+    previous_support = support_resistance.get(
+        "nearest_support"
+    )
+
+    breakout = "NONE"
+    false_breakout = False
+    message = "No confirmed breakout"
+
+    tolerance = max(atr * 0.10, abs(price) * 0.0001)
+
+    if previous_resistance is not None:
+
+        level = float(previous_resistance)
+
+        touched_above = (
+            latest_high > level + tolerance
+        )
+
+        closed_above = price > level + tolerance
+
+        closed_back_below = price < level - tolerance
+
+        if touched_above and closed_above:
+            breakout = "BULLISH"
+            message = "Possible bullish resistance breakout"
+
+        elif touched_above and closed_back_below:
+            breakout = "FAILED_BULLISH"
+            false_breakout = True
+            message = "Possible false bullish breakout"
+
+    if previous_support is not None:
+
+        level = float(previous_support)
+
+        touched_below = (
+            latest_low < level - tolerance
+        )
+
+        closed_below = price < level - tolerance
+
+        closed_back_above = price > level + tolerance
+
+        if touched_below and closed_below:
+            breakout = "BEARISH"
+            message = "Possible bearish support breakout"
+
+        elif touched_below and closed_back_above:
+            breakout = "FAILED_BEARISH"
+            false_breakout = True
+            message = "Possible false bearish breakout"
+
+    return {
+        "breakout": breakout,
+        "false_breakout": false_breakout,
+        "message": message
+    }
+
+
 def analyze_market(candles, symbol=None):
 
     if not isinstance(candles, list) or len(candles) < 220:
@@ -343,17 +577,40 @@ def analyze_market(candles, symbol=None):
     high = df["high"]
     low = df["low"]
 
-    ema20 = close.ewm(span=20, adjust=False).mean()
-    ema50 = close.ewm(span=50, adjust=False).mean()
-    ema200 = close.ewm(span=200, adjust=False).mean()
+    ema20 = close.ewm(
+        span=20,
+        adjust=False
+    ).mean()
+
+    ema50 = close.ewm(
+        span=50,
+        adjust=False
+    ).mean()
+
+    ema200 = close.ewm(
+        span=200,
+        adjust=False
+    ).mean()
 
     rsi = calculate_rsi(close)
 
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
+    ema12 = close.ewm(
+        span=12,
+        adjust=False
+    ).mean()
+
+    ema26 = close.ewm(
+        span=26,
+        adjust=False
+    ).mean()
 
     macd = ema12 - ema26
-    macd_signal = macd.ewm(span=9, adjust=False).mean()
+
+    macd_signal = macd.ewm(
+        span=9,
+        adjust=False
+    ).mean()
+
     histogram = macd - macd_signal
 
     middle = close.rolling(20).mean()
@@ -435,31 +692,56 @@ def analyze_market(candles, symbol=None):
     ]
 
     if not np.isfinite(values).all():
-        return {"error": "Indicator calculation unavailable"}
+        return {
+            "error": "Indicator calculation unavailable"
+        }
 
     if current_atr <= 0:
-        return {"error": "Invalid volatility calculation"}
+        return {
+            "error": "Invalid volatility calculation"
+        }
 
     atr_percent = (current_atr / price) * 100
 
+    support_resistance = calculate_support_resistance(df)
+
+    market_trend = detect_market_trend(
+        price,
+        current_ema20,
+        current_ema50,
+        current_ema200,
+        current_adx,
+        current_plus_di,
+        current_minus_di
+    )
+
+    breakout_analysis = detect_breakout(
+        df,
+        support_resistance,
+        current_atr
+    )
+
     if atr_percent > MAX_ATR_PERCENT:
+
         result = {
             "direction": "WAIT",
             "quality_score": 0,
+            "raw_quality_score": 0,
             "price": round(price, 8),
             "atr": round(current_atr, 8),
             "atr_percent": round(atr_percent, 4),
             "adx": round(current_adx, 2),
+            "market_trend": market_trend,
+            "support_resistance": support_resistance,
+            "breakout_analysis": breakout_analysis,
             "message": "Volatility too high",
             "analysis_status": "completed"
         }
 
         if silver_mode:
-            result["raw_quality_score"] = 0
             result["silver_filter_applied"] = True
 
         if forex_mode:
-            result["raw_quality_score"] = 0
             result["forex_filter_applied"] = True
 
         return result
@@ -499,6 +781,7 @@ def analyze_market(candles, symbol=None):
     buy = 0
     sell = 0
 
+    # EMA trend alignment
     if (
         current_ema20 > current_ema50
         and current_ema50 > current_ema200
@@ -513,12 +796,14 @@ def analyze_market(candles, symbol=None):
     ):
         sell += 2
 
+    # RSI momentum
     if 52 <= current_rsi <= 68:
         buy += 1
 
     elif 32 <= current_rsi <= 48:
         sell += 1
 
+    # MACD momentum
     if (
         current_macd > current_macd_signal
         and current_histogram > 0
@@ -531,6 +816,7 @@ def analyze_market(candles, symbol=None):
     ):
         sell += 2
 
+    # Bollinger position
     if (
         current_middle < price < current_upper
         and current_ema20 > current_ema50
@@ -560,6 +846,7 @@ def analyze_market(candles, symbol=None):
     )
 
     quality_score = raw_quality_score
+
     silver_quality_details = None
     forex_quality_details = None
     rejection_message = None
@@ -568,15 +855,21 @@ def analyze_market(candles, symbol=None):
 
         if silver_mode and current_adx < SILVER_MIN_ADX:
             direction = "WAIT"
-            rejection_message = "Silver trend strength is too weak"
+            rejection_message = (
+                "Silver trend strength is too weak"
+            )
 
         elif silver_mode and di_gap < SILVER_MIN_DI_GAP:
             direction = "WAIT"
-            rejection_message = "Silver directional movement is too weak"
+            rejection_message = (
+                "Silver directional movement is too weak"
+            )
 
         elif current_adx < MIN_ADX:
             direction = "WAIT"
-            rejection_message = "Trend strength is too weak"
+            rejection_message = (
+                "Trend strength is too weak"
+            )
 
         elif current_plus_di <= current_minus_di:
             direction = "WAIT"
@@ -590,7 +883,6 @@ def analyze_market(candles, symbol=None):
                 "EMA50 slope does not confirm BUY"
             )
 
-        # Forex: candle direction is scored, not a hard rejection.
         elif not bullish_candle and not forex_mode:
             direction = "WAIT"
             rejection_message = (
@@ -607,15 +899,21 @@ def analyze_market(candles, symbol=None):
 
         if silver_mode and current_adx < SILVER_MIN_ADX:
             direction = "WAIT"
-            rejection_message = "Silver trend strength is too weak"
+            rejection_message = (
+                "Silver trend strength is too weak"
+            )
 
         elif silver_mode and di_gap < SILVER_MIN_DI_GAP:
             direction = "WAIT"
-            rejection_message = "Silver directional movement is too weak"
+            rejection_message = (
+                "Silver directional movement is too weak"
+            )
 
         elif current_adx < MIN_ADX:
             direction = "WAIT"
-            rejection_message = "Trend strength is too weak"
+            rejection_message = (
+                "Trend strength is too weak"
+            )
 
         elif current_minus_di <= current_plus_di:
             direction = "WAIT"
@@ -629,7 +927,6 @@ def analyze_market(candles, symbol=None):
                 "EMA50 slope does not confirm SELL"
             )
 
-        # Forex: candle direction is scored, not a hard rejection.
         elif not bearish_candle and not forex_mode:
             direction = "WAIT"
             rejection_message = (
@@ -642,43 +939,62 @@ def analyze_market(candles, symbol=None):
                 "Price is too far from EMA20"
             )
 
-    if silver_mode:
+    # Quality scoring
+    if silver_mode and direction in ("BUY", "SELL"):
 
-        if direction in ("BUY", "SELL"):
-            silver_quality_details = calculate_silver_quality(
-                indicator_score=raw_quality_score,
-                adx=current_adx,
-                di_gap=di_gap,
-                ema_slope_percent=ema50_slope_percent,
-                candle_body_atr=candle_body_atr,
-                ema_distance_atr=ema20_distance_atr
-            )
+        silver_quality_details = calculate_silver_quality(
+            indicator_score=raw_quality_score,
+            adx=current_adx,
+            di_gap=di_gap,
+            ema_slope_percent=ema50_slope_percent,
+            candle_body_atr=candle_body_atr,
+            ema_distance_atr=ema20_distance_atr
+        )
 
-            quality_score = silver_quality_details["quality_score"]
+        quality_score = (
+            silver_quality_details["quality_score"]
+        )
 
-        else:
-            quality_score = 0
+    elif forex_mode and direction in ("BUY", "SELL"):
 
-    elif forex_mode:
+        forex_quality_details = calculate_forex_quality(
+            indicator_score=raw_quality_score,
+            adx=current_adx,
+            di_gap=di_gap,
+            ema_slope_percent=ema50_slope_percent,
+            candle_body_atr=candle_body_atr,
+            ema_distance_atr=ema20_distance_atr
+        )
 
-        if direction in ("BUY", "SELL"):
-            forex_quality_details = calculate_forex_quality(
-                indicator_score=raw_quality_score,
-                adx=current_adx,
-                di_gap=di_gap,
-                ema_slope_percent=ema50_slope_percent,
-                candle_body_atr=candle_body_atr,
-                ema_distance_atr=ema20_distance_atr
-            )
+        quality_score = (
+            forex_quality_details["quality_score"]
+        )
 
-            quality_score = forex_quality_details["quality_score"]
+    # A rejected or WAIT signal must not display
+    # its raw indicator score as an entry quality.
+    if direction == "WAIT":
+        quality_score = 0
 
-        else:
-            quality_score = 0
+    # Explain indicator agreement
+    if buy > sell:
+        indicator_bias = "BULLISH"
+    elif sell > buy:
+        indicator_bias = "BEARISH"
+    else:
+        indicator_bias = "NEUTRAL"
 
+    strategy_agreement = (
+        "BUY" if buy > sell
+        else "SELL" if sell > buy
+        else "MIXED"
+    )
+
+    # Build final analysis
     result = {
         "direction": direction,
-        "quality_score": quality_score,
+        "quality_score": int(quality_score),
+        "raw_quality_score": int(raw_quality_score),
+
         "price": round(price, 8),
 
         "rsi": round(current_rsi, 2),
@@ -698,7 +1014,9 @@ def analyze_market(candles, symbol=None):
         "bullish_candle": bullish_candle,
         "bearish_candle": bearish_candle,
 
-        "candle_body_atr": round(candle_body_atr, 4),
+        "candle_body_atr": round(
+            candle_body_atr, 4
+        ),
 
         "macd": round(current_macd, 8),
         "macd_signal": round(current_macd_signal, 8),
@@ -716,7 +1034,17 @@ def analyze_market(candles, symbol=None):
         "minus_di": round(current_minus_di, 2),
         "di_gap": round(di_gap, 2),
 
+        "market_trend": market_trend,
+
+        "support_resistance": support_resistance,
+
+        "breakout_analysis": breakout_analysis,
+
+        "indicator_bias": indicator_bias,
+        "strategy_agreement": strategy_agreement,
+
         "silver_filter_applied": silver_mode,
+        "forex_filter_applied": forex_mode,
 
         "buy_score": buy,
         "sell_score": sell,
@@ -724,24 +1052,32 @@ def analyze_market(candles, symbol=None):
         "analysis_status": "completed"
     }
 
-    if silver_mode:
-        result["raw_quality_score"] = raw_quality_score
+    if silver_quality_details:
+        result["silver_quality_details"] = (
+            silver_quality_details
+        )
 
-        if silver_quality_details:
-            result["silver_quality_details"] = (
-                silver_quality_details
-            )
-
-    if forex_mode:
-        result["raw_quality_score"] = raw_quality_score
-        result["forex_filter_applied"] = True
-
-        if forex_quality_details:
-            result["forex_quality_details"] = (
-                forex_quality_details
-            )
+    if forex_quality_details:
+        result["forex_quality_details"] = (
+            forex_quality_details
+        )
 
     if rejection_message:
         result["message"] = rejection_message
+
+    elif direction == "WAIT":
+        result["message"] = (
+            "No confirmed trading opportunity"
+        )
+
+    elif direction == "BUY":
+        result["message"] = (
+            "BUY conditions confirmed by the current strategy"
+        )
+
+    elif direction == "SELL":
+        result["message"] = (
+            "SELL conditions confirmed by the current strategy"
+        )
 
     return result

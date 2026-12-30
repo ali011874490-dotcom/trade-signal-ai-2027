@@ -3,6 +3,11 @@ import pandas as pd
 import numpy as np
 
 
+ADX_PERIOD = 14
+MIN_ADX = 20
+MIN_QUALITY_SCORE = 83
+
+
 def calculate_rsi(close, period=14):
     delta = close.diff()
 
@@ -38,6 +43,78 @@ def calculate_rsi(close, period=14):
     )
 
     return rsi
+
+
+def calculate_adx(high, low, close, period=ADX_PERIOD):
+
+    upward = high.diff()
+    downward = -low.diff()
+
+    plus_dm = pd.Series(
+        np.where(
+            (upward > downward) & (upward > 0),
+            upward,
+            0.0
+        ),
+        index=high.index
+    )
+
+    minus_dm = pd.Series(
+        np.where(
+            (downward > upward) & (downward > 0),
+            downward,
+            0.0
+        ),
+        index=low.index
+    )
+
+    previous_close = close.shift(1)
+
+    true_range = pd.concat(
+        [
+            high - low,
+            (high - previous_close).abs(),
+            (low - previous_close).abs()
+        ],
+        axis=1
+    ).max(axis=1)
+
+    smoothed_tr = true_range.ewm(
+        alpha=1 / period,
+        adjust=False,
+        min_periods=period
+    ).mean()
+
+    smoothed_plus = plus_dm.ewm(
+        alpha=1 / period,
+        adjust=False,
+        min_periods=period
+    ).mean()
+
+    smoothed_minus = minus_dm.ewm(
+        alpha=1 / period,
+        adjust=False,
+        min_periods=period
+    ).mean()
+
+    plus_di = 100 * smoothed_plus / smoothed_tr.replace(0, np.nan)
+    minus_di = 100 * smoothed_minus / smoothed_tr.replace(0, np.nan)
+
+    di_sum = (plus_di + minus_di).replace(0, np.nan)
+
+    dx = (
+        100
+        * (plus_di - minus_di).abs()
+        / di_sum
+    )
+
+    adx = dx.ewm(
+        alpha=1 / period,
+        adjust=False,
+        min_periods=period
+    ).mean()
+
+    return adx, plus_di, minus_di
 
 
 def analyze_market(candles):
@@ -126,7 +203,7 @@ def analyze_market(candles):
     upper = middle + (2 * std)
     lower = middle - (2 * std)
 
-    # Average True Range
+    # ATR
     previous_close = close.shift(1)
 
     true_range = pd.concat(
@@ -143,6 +220,13 @@ def analyze_market(candles):
         adjust=False,
         min_periods=14
     ).mean()
+
+    # ADX and directional indicators
+    adx, plus_di, minus_di = calculate_adx(
+        high,
+        low,
+        close
+    )
 
     # Latest values
     price = float(close.iloc[-1])
@@ -163,6 +247,10 @@ def analyze_market(candles):
 
     current_atr = float(atr.iloc[-1])
 
+    current_adx = float(adx.iloc[-1])
+    current_plus_di = float(plus_di.iloc[-1])
+    current_minus_di = float(minus_di.iloc[-1])
+
     values = [
         current_rsi,
         current_ema20,
@@ -174,7 +262,10 @@ def analyze_market(candles):
         current_upper,
         current_middle,
         current_lower,
-        current_atr
+        current_atr,
+        current_adx,
+        current_plus_di,
+        current_minus_di
     ]
 
     if not np.isfinite(values).all():
@@ -191,6 +282,9 @@ def analyze_market(candles):
             "direction": "WAIT",
             "quality_score": 0,
             "price": price,
+            "atr": round(current_atr, 8),
+            "atr_percent": round(atr_percent, 4),
+            "adx": round(current_adx, 2),
             "message": "Volatility too high",
             "analysis_status": "completed"
         }
@@ -242,7 +336,7 @@ def analyze_market(candles):
         if current_ema20 < current_ema50:
             sell += 1
 
-    # Final decision
+    # Initial decision
     if buy >= 4 and buy >= sell + 2:
         direction = "BUY"
 
@@ -258,7 +352,28 @@ def analyze_market(candles):
         (winning_score / 6) * 100
     )
 
-    return {
+    # ADX trend-strength filter
+    if direction != "WAIT":
+
+        if current_adx < MIN_ADX:
+            direction = "WAIT"
+            rejection_message = "Trend strength is too weak"
+
+        elif direction == "BUY" and current_plus_di <= current_minus_di:
+            direction = "WAIT"
+            rejection_message = "Directional movement does not confirm BUY"
+
+        elif direction == "SELL" and current_minus_di <= current_plus_di:
+            direction = "WAIT"
+            rejection_message = "Directional movement does not confirm SELL"
+
+        else:
+            rejection_message = None
+
+    else:
+        rejection_message = None
+
+    result = {
         "direction": direction,
         "quality_score": min(quality_score, 100),
         "price": round(price, 8),
@@ -280,8 +395,17 @@ def analyze_market(candles):
         "atr": round(current_atr, 8),
         "atr_percent": round(atr_percent, 4),
 
+        "adx": round(current_adx, 2),
+        "plus_di": round(current_plus_di, 2),
+        "minus_di": round(current_minus_di, 2),
+
         "buy_score": buy,
         "sell_score": sell,
 
         "analysis_status": "completed"
     }
+
+    if rejection_message:
+        result["message"] = rejection_message
+
+    return result

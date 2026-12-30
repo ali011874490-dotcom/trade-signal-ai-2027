@@ -20,6 +20,10 @@ MAX_CANDLE_AGE_MINUTES = {
     "metal": 180
 }
 
+# Limit simultaneous external data requests.
+CRYPTO_SEMAPHORE = asyncio.Semaphore(4)
+FOREX_METAL_SEMAPHORE = asyncio.Semaphore(1)
+
 
 def parse_candle_time(value):
     timestamp = datetime.fromisoformat(
@@ -38,25 +42,35 @@ async def analyze_symbol(symbol, market):
 
     try:
         if market == "crypto":
-            candles = await get_crypto_candles(
-                symbol=symbol,
-                interval="1h",
-                limit=SIGNAL_CANDLE_LIMIT
-            )
+            async with CRYPTO_SEMAPHORE:
+                candles = await get_crypto_candles(
+                    symbol=symbol,
+                    interval="1h",
+                    limit=SIGNAL_CANDLE_LIMIT
+                )
 
         elif market == "metal":
-            candles = await get_metal_candles(
-                symbol=symbol,
-                interval="1h",
-                limit=SIGNAL_CANDLE_LIMIT
-            )
+            if symbol.upper().replace("/", "") == "XAGUSD":
+                candles = await get_metal_candles(
+                    symbol=symbol,
+                    interval="1h",
+                    limit=SIGNAL_CANDLE_LIMIT
+                )
+            else:
+                async with FOREX_METAL_SEMAPHORE:
+                    candles = await get_metal_candles(
+                        symbol=symbol,
+                        interval="1h",
+                        limit=SIGNAL_CANDLE_LIMIT
+                    )
 
         else:
-            candles = await get_forex_candles(
-                symbol=symbol,
-                interval="1h",
-                limit=SIGNAL_CANDLE_LIMIT
-            )
+            async with FOREX_METAL_SEMAPHORE:
+                candles = await get_forex_candles(
+                    symbol=symbol,
+                    interval="1h",
+                    limit=SIGNAL_CANDLE_LIMIT
+                )
 
         if (
             not isinstance(candles, list)

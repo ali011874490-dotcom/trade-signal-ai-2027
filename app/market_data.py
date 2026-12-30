@@ -1,6 +1,8 @@
 
 import os
 import math
+import asyncio
+import time
 import httpx
 from datetime import datetime, timezone
 
@@ -11,6 +13,14 @@ API_KEY = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
 COINGECKO_API_KEY = (
     os.getenv("COINGECKO_API_KEY") or ""
 ).strip()
+
+PRICE_CACHE_TTL = 300
+TWELVE_REQUEST_INTERVAL = 8
+
+_price_cache = {}
+_price_cache_lock = asyncio.Lock()
+_twelve_request_lock = asyncio.Lock()
+_last_twelve_request = 0.0
 
 STABLECOINS = {
     "USDT", "USDC", "USDE", "DAI", "USDS",
@@ -44,14 +54,13 @@ async def get_crypto_prices():
             "error": "CoinGecko API key required"
         }]
 
-    # Check that the API key can be sent in an HTTP header.
     try:
         COINGECKO_API_KEY.encode("ascii")
     except UnicodeEncodeError:
         return [{
             "symbol": "COINGECKO",
             "market": "crypto",
-            "error": "API key contains invalid characters. Check Railway variable."
+            "error": "Invalid CoinGecko API key characters"
         }]
 
     try:
@@ -115,77 +124,109 @@ async def get_crypto_prices():
 
         return prices
 
-    except UnicodeEncodeError:
-        return [{
-            "symbol": "COINGECKO",
-            "market": "crypto",
-            "error": "Invalid characters in API request header"
-        }]
-
     except httpx.HTTPStatusError as exc:
         return [{
             "symbol": "COINGECKO",
             "market": "crypto",
-            "error": f"HTTP {exc.response.status_code}: CoinGecko request failed"
+            "error": f"HTTP {exc.response.status_code}: request failed"
         }]
 
-    except httpx.RequestError:
+    except Exception:
         return [{
             "symbol": "COINGECKO",
             "market": "crypto",
-            "error": "Could not connect to CoinGecko"
-        }]
-
-    except Exception as exc:
-        return [{
-            "symbol": "COINGECKO",
-            "market": "crypto",
-            "error": f"{type(exc).__name__}: request failed"
+            "error": "Could not retrieve cryptocurrency prices"
         }]
 
 
 async def get_twelve_price(symbol):
-    """Fetch forex and precious metal prices."""
+    """Fetch forex and precious metal prices with cache and rate control."""
+
+    global _last_twelve_request
 
     if not API_KEY:
         return {"symbol": symbol, "error": "API key required"}
 
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            response = await client.get(
-                TWELVE_DATA_URL,
-                params={
+    now = time.monotonic()
+
+    async with _price_cache_lock:
+        cached = _price_cache.get(symbol)
+
+        if cached and now - cached["time"] < PRICE_CACHE_TTL:
+            return cached["data"].copy()
+
+    async with _twelve_request_lock:
+
+        now = time.monotonic()
+
+        async with _price_cache_lock:
+            cached = _price_cache.get(symbol)
+
+            if cached and now - cached["time"] < PRICE_CACHE_TTL:
+                return cached["data"].copy()
+
+        elapsed = now - _last_twelve_request
+        wait_time = TWELVE_REQUEST_INTERVAL - elapsed
+
+        if wait_time > 0:
+            await asyncio.sleep(wait_time)
+
+        _last_twelve_request = time.monotonic()
+
+        try:
+            async with httpx.AsyncClient(timeout=25) as client:
+                response = await client.get(
+                    TWELVE_DATA_URL,
+                    params={
+                        "symbol": symbol,
+                        "apikey": API_KEY
+                    }
+                )
+                response.raise_for_status()
+                data = response.json()
+
+            if not isinstance(data, dict):
+                return {
                     "symbol": symbol,
-                    "apikey": API_KEY
+                    "error": "Unexpected response from Twelve Data"
                 }
-            )
-            response.raise_for_status()
-            data = response.json()
 
-        price = valid_price(data.get("price"))
+            price = valid_price(data.get("price"))
 
-        if price is None:
-            return {
+            if price is None:
+                return {
+                    "symbol": symbol,
+                    "error": data.get(
+                        "message",
+                        "Price unavailable"
+                    )
+                }
+
+            result = {
                 "symbol": symbol,
-                "error": data.get("message", "Price unavailable")
+                "price": price,
+                "source": "Twelve Data"
             }
 
-        return {
-            "symbol": symbol,
-            "price": price
-        }
+            async with _price_cache_lock:
+                _price_cache[symbol] = {
+                    "time": time.monotonic(),
+                    "data": result.copy()
+                }
 
-    except httpx.HTTPStatusError as exc:
-        return {
-            "symbol": symbol,
-            "error": f"HTTP {exc.response.status_code}: price unavailable"
-        }
+            return result
 
-    except Exception:
-        return {
-            "symbol": symbol,
-            "error": "Price temporarily unavailable"
-        }
+        except httpx.HTTPStatusError as exc:
+            return {
+                "symbol": symbol,
+                "error": f"HTTP {exc.response.status_code}: price unavailable"
+            }
+
+        except Exception:
+            return {
+                "symbol": symbol,
+                "error": "Price temporarily unavailable"
+            }
 
 
 async def get_market_prices():

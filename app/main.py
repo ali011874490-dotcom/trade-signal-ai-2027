@@ -20,6 +20,7 @@ app = FastAPI(
 
 
 BACKTEST_CANDLE_LIMIT = 700
+DEFAULT_MIN_QUALITY = 83
 
 
 @app.get("/")
@@ -64,7 +65,7 @@ async def signals():
 @app.get("/backtest")
 async def backtest(
     symbol: str,
-    min_quality: int = 60
+    min_quality: int = DEFAULT_MIN_QUALITY
 ):
 
     symbol = symbol.upper().strip()

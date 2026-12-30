@@ -8,32 +8,22 @@ def run_backtest(
     fee_rate=0.0005
 ):
     if not isinstance(candles, list) or len(candles) < 220:
-        return {
-            "error": "Need at least 220 candles"
-        }
+        return {"error": "Need at least 220 candles"}
 
     if not 0 <= min_quality <= 100:
-        return {
-            "error": "min_quality must be between 0 and 100"
-        }
+        return {"error": "min_quality must be between 0 and 100"}
 
     if fee_rate < 0:
-        return {
-            "error": "fee_rate cannot be negative"
-        }
+        return {"error": "fee_rate cannot be negative"}
 
     trades = []
     i = 200
 
     while i < len(candles) - 1:
-
         history = candles[:i + 1]
 
         try:
-            signal = generate_signal(
-                "BACKTEST",
-                history
-            )
+            signal = generate_signal("BACKTEST", history)
         except Exception:
             i += 1
             continue
@@ -41,42 +31,47 @@ def run_backtest(
         direction = signal.get("direction")
         quality = signal.get("quality_score", 0)
 
-        if direction not in ("BUY", "SELL"):
+        if direction not in ("BUY", "SELL") or quality < min_quality:
             i += 1
             continue
-
-        if quality < min_quality:
-            i += 1
-            continue
-
-        if not signal.get("stop_loss") or not signal.get("take_profit"):
-            i += 1
-            continue
-
-        entry_candle = candles[i + 1]
 
         try:
-            entry = float(entry_candle["open"])
-            stop = float(signal["stop_loss"])
-            target = float(signal["take_profit"][0])
+            signal_entry = float(signal["entry_price"])
+            signal_stop = float(signal["stop_loss"])
+            signal_target = float(signal["take_profit"][0])
+            entry = float(candles[i + 1]["open"])
         except (KeyError, TypeError, ValueError, IndexError):
             i += 1
             continue
 
-        if (
-            entry <= 0
-            or stop <= 0
-            or target <= 0
-        ):
+        if min(signal_entry, signal_stop, signal_target, entry) <= 0:
             i += 1
             continue
 
         if direction == "BUY":
-            if not stop < entry < target:
+            risk_distance = signal_entry - signal_stop
+            reward_distance = signal_target - signal_entry
+        else:
+            risk_distance = signal_stop - signal_entry
+            reward_distance = signal_entry - signal_target
+
+        if risk_distance <= 0 or reward_distance <= 0:
+            i += 1
+            continue
+
+        # نقل الوقف والهدف إلى سعر الدخول الفعلي
+        if direction == "BUY":
+            stop = entry - risk_distance
+            target = entry + reward_distance
+
+            if stop <= 0:
                 i += 1
                 continue
         else:
-            if not target < entry < stop:
+            stop = entry + risk_distance
+            target = entry - reward_distance
+
+            if target <= 0:
                 i += 1
                 continue
 
@@ -85,7 +80,6 @@ def run_backtest(
         exit_index = len(candles) - 1
 
         for j in range(i + 1, len(candles)):
-
             candle = candles[j]
 
             try:
@@ -96,8 +90,6 @@ def run_backtest(
                 continue
 
             if direction == "BUY":
-
-                # التعامل مع الفجوات السعرية
                 if open_price <= stop:
                     exit_price = open_price
                     result = "LOSS"
@@ -110,8 +102,7 @@ def run_backtest(
                     exit_index = j
                     break
 
-                # إذا لمس السعر الهدف والوقف معاً،
-                # نفترض حدوث وقف الخسارة أولاً
+                # نفترض الوقف أولاً إذا لمس الوقف والهدف معاً
                 if low <= stop:
                     exit_price = stop
                     result = "LOSS"
@@ -125,7 +116,6 @@ def run_backtest(
                     break
 
             else:
-
                 if open_price >= stop:
                     exit_price = open_price
                     result = "LOSS"
@@ -175,7 +165,7 @@ def run_backtest(
         if result == "OPEN":
             break
 
-        # لا نفتح صفقة جديدة قبل انتهاء الصفقة الحالية
+        # لا نفتح صفقة جديدة قبل إغلاق الصفقة الحالية
         i = exit_index + 1
 
     closed = [
@@ -206,13 +196,11 @@ def run_backtest(
         )
 
     gross_wins = sum(
-        trade["profit_percent"]
-        for trade in wins
+        trade["profit_percent"] for trade in wins
     )
 
     gross_losses = abs(sum(
-        trade["profit_percent"]
-        for trade in losses
+        trade["profit_percent"] for trade in losses
     ))
 
     profit_factor = (

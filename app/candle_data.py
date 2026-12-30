@@ -21,14 +21,9 @@ def convert_crypto_symbol(symbol):
     elif symbol.endswith("USD"):
         base = symbol[:-3]
     else:
-        raise ValueError(
-            f"Unsupported crypto symbol: {symbol}"
-        )
+        raise ValueError(f"Unsupported crypto symbol: {symbol}")
 
-    aliases = {
-        "BTC": "XBT"
-    }
-
+    aliases = {"BTC": "XBT"}
     return aliases.get(base, base)
 
 
@@ -69,7 +64,6 @@ async def get_crypto_candles(
     minutes = convert_interval(interval)
 
     async with httpx.AsyncClient(timeout=30) as client:
-
         pairs_response = await client.get(
             KRAKEN_PAIRS,
             params={"assetVersion": 1}
@@ -117,7 +111,6 @@ async def get_crypto_candles(
         )
 
     result = data.get("result", {})
-
     candle_key = next(
         (key for key in result if key != "last"),
         None
@@ -127,8 +120,6 @@ async def get_crypto_candles(
         raise ValueError("No crypto candles returned")
 
     rows = result[candle_key]
-
-    # Remove the unfinished current candle
     rows = rows[:-1]
 
     if len(rows) < 200:
@@ -212,10 +203,7 @@ async def get_silver_candles(
             "Dukascopy silver candles currently support 1h only"
         )
 
-    instrument = (
-        duka_instruments.INSTRUMENT_FX_METALS_XAG_USD
-    )
-
+    instrument = duka_instruments.INSTRUMENT_FX_METALS_XAG_USD
     interval_value = dukascopy_python.INTERVAL_HOUR_1
     offer_side = dukascopy_python.OFFER_SIDE_BID
 
@@ -225,7 +213,9 @@ async def get_silver_candles(
         microsecond=0
     )
 
-    start = end - timedelta(hours=limit + 10)
+    # Request a longer historical period to cover market closures.
+    lookback_hours = max(limit * 4, limit + 72)
+    start = end - timedelta(hours=lookback_hours)
 
     df = await asyncio.to_thread(
         dukascopy_python.fetch,
@@ -252,12 +242,14 @@ async def get_silver_candles(
     if not all(column in df.columns for column in required):
         raise ValueError("Invalid Dukascopy candle format")
 
-    df = df.sort_index().tail(limit)
+    df = df.sort_index()
 
-    if len(df) < 200:
+    if len(df) < limit:
         raise ValueError(
             f"Dukascopy returned only {len(df)} silver candles"
         )
+
+    df = df.tail(limit)
 
     return [
         {

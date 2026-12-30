@@ -1,4 +1,8 @@
+
 from app.strategy_engine import analyze_market
+
+
+MIN_QUALITY_SCORE = 83
 
 
 def generate_signal(symbol, candles):
@@ -14,14 +18,25 @@ def generate_signal(symbol, candles):
 
     direction = analysis["direction"]
     price = analysis["price"]
+    quality_score = analysis["quality_score"]
 
     if direction == "WAIT":
         return {
             "symbol": symbol,
             "direction": "WAIT",
             "price": price,
-            "quality_score": analysis["quality_score"],
+            "quality_score": quality_score,
             "message": "No clear trading opportunity"
+        }
+
+    if quality_score < MIN_QUALITY_SCORE:
+        return {
+            "symbol": symbol,
+            "direction": "WAIT",
+            "price": price,
+            "quality_score": quality_score,
+            "message": "Signal rejected: quality score below 83",
+            "rejected_direction": direction
         }
 
     volatility = (
@@ -56,7 +71,7 @@ def generate_signal(symbol, candles):
             round(take_profit_2, 8),
             round(take_profit_3, 8)
         ],
-        "quality_score": analysis["quality_score"],
+        "quality_score": quality_score,
         "analysis": analysis,
         "status": "generated"
     }

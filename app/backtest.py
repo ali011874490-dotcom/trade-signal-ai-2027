@@ -4,6 +4,12 @@ from app.signal_engine import generate_signal
 
 MIN_BACKTEST_QUALITY = 83
 
+# أقصى انحراف مسموح بين سعر الإشارة وسعر الدخول الفعلي
+MAX_ENTRY_DEVIATION = 0.002  # 0.2%
+
+# الانزلاق السعري لكل عملية تنفيذ
+DEFAULT_SLIPPAGE = 0.0002  # 0.02%
+
 
 def valid_candle(candle):
     try:
@@ -32,7 +38,9 @@ def valid_candle(candle):
 def run_backtest(
     candles,
     min_quality=MIN_BACKTEST_QUALITY,
-    fee_rate=0.0005
+    fee_rate=0.0005,
+    slippage_rate=DEFAULT_SLIPPAGE,
+    max_entry_deviation=MAX_ENTRY_DEVIATION
 ):
     if not isinstance(candles, list) or len(candles) < 220:
         return {"error": "Need at least 220 candles"}
@@ -43,12 +51,18 @@ def run_backtest(
     if not isinstance(fee_rate, (int, float)) or fee_rate < 0:
         return {"error": "fee_rate cannot be negative"}
 
-    # رفض البيانات غير الصالحة بدلاً من تجاهلها
+    if not isinstance(slippage_rate, (int, float)) or not 0 <= slippage_rate < 1:
+        return {"error": "Invalid slippage_rate"}
+
+    if not isinstance(max_entry_deviation, (int, float)) or not 0 <= max_entry_deviation < 1:
+        return {"error": "Invalid max_entry_deviation"}
+
     for candle in candles:
         if not valid_candle(candle):
             return {"error": "Invalid candle data detected"}
 
     trades = []
+    rejected_entries = 0
     i = 200
 
     while i < len(candles) - 1:
@@ -71,19 +85,29 @@ def run_backtest(
             signal_entry = float(signal["entry_price"])
             signal_stop = float(signal["stop_loss"])
             signal_target = float(signal["take_profit"][0])
-            entry = float(candles[i + 1]["open"])
+            next_open = float(candles[i + 1]["open"])
         except (KeyError, TypeError, ValueError, IndexError):
             i += 1
             continue
 
-        if min(signal_entry, signal_stop, signal_target, entry) <= 0:
+        if min(signal_entry, signal_stop, signal_target, next_open) <= 0:
             i += 1
             continue
 
+        deviation = abs(next_open - signal_entry) / signal_entry
+
+        if deviation > max_entry_deviation:
+            rejected_entries += 1
+            i += 1
+            continue
+
+        # محاكاة انزلاق سعر الدخول
         if direction == "BUY":
+            entry = next_open * (1 + slippage_rate)
             risk_distance = signal_entry - signal_stop
             reward_distance = signal_target - signal_entry
         else:
+            entry = next_open * (1 - slippage_rate)
             risk_distance = signal_stop - signal_entry
             reward_distance = signal_entry - signal_target
 
@@ -91,7 +115,7 @@ def run_backtest(
             i += 1
             continue
 
-        # الحفاظ على مسافة الوقف والهدف عند سعر الدخول الفعلي
+        # الحفاظ على مسافات الوقف والهدف الأصلية
         if direction == "BUY":
             stop = entry - risk_distance
             target = entry + reward_distance
@@ -115,8 +139,6 @@ def run_backtest(
             low = float(candle["low"])
 
             if direction == "BUY":
-
-                # فجوة سعرية عند الوقف أو الهدف
                 if open_price <= stop:
                     exit_price = open_price
                     result = "LOSS"
@@ -129,7 +151,6 @@ def run_backtest(
                     exit_index = j
                     break
 
-                # عند لمس الوقف والهدف معاً نفترض الوقف أولاً
                 if low <= stop:
                     exit_price = stop
                     result = "LOSS"
@@ -143,7 +164,6 @@ def run_backtest(
                     break
 
             else:
-
                 if open_price >= stop:
                     exit_price = open_price
                     result = "LOSS"
@@ -172,10 +192,15 @@ def run_backtest(
             exit_price = float(candles[-1]["close"])
             result = "OPEN"
 
+        # تطبيق انزلاق الخروج في الاتجاه غير المناسب للصفقة
         if direction == "BUY":
+            exit_price *= (1 - slippage_rate)
             gross_return = (exit_price - entry) / entry
+            risk_reward = reward_distance / risk_distance
         else:
+            exit_price *= (1 + slippage_rate)
             gross_return = (entry - exit_price) / entry
+            risk_reward = reward_distance / risk_distance
 
         # رسوم الدخول والخروج
         if result == "OPEN":
@@ -190,6 +215,8 @@ def run_backtest(
             "take_profit": round(target, 8),
             "exit": round(exit_price, 8),
             "quality_score": quality,
+            "risk_reward": round(risk_reward, 2),
+            "entry_deviation_percent": round(deviation * 100, 4),
             "result": result,
             "profit_percent": round(net_return * 100, 4)
         })
@@ -197,7 +224,7 @@ def run_backtest(
         if result == "OPEN":
             break
 
-        # لا نفتح صفقة أخرى قبل إغلاق الحالية
+        # لا نفتح صفقة جديدة قبل إغلاق الحالية
         i = exit_index + 1
 
     closed = [
@@ -225,7 +252,6 @@ def run_backtest(
         if closed else 0
     )
 
-    # العائد المركب للصفقات المغلقة فقط
     total_return = 1.0
 
     for trade in closed:
@@ -261,6 +287,7 @@ def run_backtest(
         "total_trades": len(trades),
         "closed_trades": len(closed),
         "open_trades": len(open_trades),
+        "rejected_entries": rejected_entries,
         "winning_trades": len(wins),
         "losing_trades": len(losses),
         "win_rate": round(win_rate, 2),
@@ -277,5 +304,9 @@ def run_backtest(
             sum(t["profit_percent"] for t in open_trades), 4
         ),
         "fee_rate_per_side": fee_rate,
+        "slippage_rate_per_side": slippage_rate,
+        "max_entry_deviation_percent": round(
+            max_entry_deviation * 100, 3
+        ),
         "trades": trades
     }

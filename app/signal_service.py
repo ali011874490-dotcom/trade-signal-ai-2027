@@ -11,6 +11,9 @@ from app.candle_data import (
 from app.signal_engine import generate_signal
 
 
+SIGNAL_CANDLE_LIMIT = 300
+MIN_REQUIRED_CANDLES = 220
+
 MAX_CANDLE_AGE_MINUTES = {
     "crypto": 150,
     "forex": 180,
@@ -35,20 +38,39 @@ async def analyze_symbol(symbol, market):
 
     try:
         if market == "crypto":
-            candles = await get_crypto_candles(symbol)
+            candles = await get_crypto_candles(
+                symbol=symbol,
+                interval="1h",
+                limit=SIGNAL_CANDLE_LIMIT
+            )
 
         elif market == "metal":
-            candles = await get_metal_candles(symbol)
+            candles = await get_metal_candles(
+                symbol=symbol,
+                interval="1h",
+                limit=SIGNAL_CANDLE_LIMIT
+            )
 
         else:
-            candles = await get_forex_candles(symbol)
+            candles = await get_forex_candles(
+                symbol=symbol,
+                interval="1h",
+                limit=SIGNAL_CANDLE_LIMIT
+            )
 
-        if not isinstance(candles, list) or len(candles) < 200:
+        if (
+            not isinstance(candles, list)
+            or len(candles) < MIN_REQUIRED_CANDLES
+        ):
             return {
                 "symbol": symbol,
                 "market": market,
-                "status": "unavailable",
-                "message": "Insufficient candle data"
+                "status": "insufficient_data",
+                "message": (
+                    f"Need at least {MIN_REQUIRED_CANDLES} "
+                    f"candles; received "
+                    f"{len(candles) if isinstance(candles, list) else 0}"
+                )
             }
 
         last_candle = candles[-1]
@@ -101,11 +123,11 @@ async def analyze_symbol(symbol, market):
         )
 
         result["market"] = market
-
         result["data_status"] = "fresh"
         result["last_candle_time"] = (
             last_candle_time.isoformat()
         )
+        result["candle_count"] = len(candles)
 
         result["candle_age_minutes"] = round(
             age.total_seconds() / 60,
@@ -174,7 +196,8 @@ async def scan_markets():
         1 for item in results
         if item.get("status") in (
             "unavailable",
-            "stale_data"
+            "stale_data",
+            "insufficient_data"
         )
     )
 

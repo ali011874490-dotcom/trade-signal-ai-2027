@@ -5,6 +5,30 @@ from app.signal_engine import generate_signal
 MIN_BACKTEST_QUALITY = 83
 
 
+def valid_candle(candle):
+    try:
+        open_price = float(candle["open"])
+        high = float(candle["high"])
+        low = float(candle["low"])
+        close = float(candle["close"])
+
+        values = [open_price, high, low, close]
+
+        if any(value <= 0 for value in values):
+            return False
+
+        if high < max(open_price, close, low):
+            return False
+
+        if low > min(open_price, close, high):
+            return False
+
+        return True
+
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def run_backtest(
     candles,
     min_quality=MIN_BACKTEST_QUALITY,
@@ -13,11 +37,16 @@ def run_backtest(
     if not isinstance(candles, list) or len(candles) < 220:
         return {"error": "Need at least 220 candles"}
 
-    if not 0 <= min_quality <= 100:
+    if not isinstance(min_quality, (int, float)) or not 0 <= min_quality <= 100:
         return {"error": "min_quality must be between 0 and 100"}
 
-    if fee_rate < 0:
+    if not isinstance(fee_rate, (int, float)) or fee_rate < 0:
         return {"error": "fee_rate cannot be negative"}
+
+    # رفض البيانات غير الصالحة بدلاً من تجاهلها
+    for candle in candles:
+        if not valid_candle(candle):
+            return {"error": "Invalid candle data detected"}
 
     trades = []
     i = 200
@@ -62,21 +91,17 @@ def run_backtest(
             i += 1
             continue
 
-        # نقل الوقف والهدف إلى سعر الدخول الفعلي
+        # الحفاظ على مسافة الوقف والهدف عند سعر الدخول الفعلي
         if direction == "BUY":
             stop = entry - risk_distance
             target = entry + reward_distance
-
-            if stop <= 0:
-                i += 1
-                continue
         else:
             stop = entry + risk_distance
             target = entry - reward_distance
 
-            if target <= 0:
-                i += 1
-                continue
+        if stop <= 0 or target <= 0:
+            i += 1
+            continue
 
         exit_price = None
         result = "OPEN"
@@ -85,14 +110,13 @@ def run_backtest(
         for j in range(i + 1, len(candles)):
             candle = candles[j]
 
-            try:
-                open_price = float(candle["open"])
-                high = float(candle["high"])
-                low = float(candle["low"])
-            except (KeyError, TypeError, ValueError):
-                continue
+            open_price = float(candle["open"])
+            high = float(candle["high"])
+            low = float(candle["low"])
 
             if direction == "BUY":
+
+                # فجوة سعرية عند الوقف أو الهدف
                 if open_price <= stop:
                     exit_price = open_price
                     result = "LOSS"
@@ -105,7 +129,7 @@ def run_backtest(
                     exit_index = j
                     break
 
-                # نفترض الوقف أولاً إذا لمس الوقف والهدف معاً
+                # عند لمس الوقف والهدف معاً نفترض الوقف أولاً
                 if low <= stop:
                     exit_price = stop
                     result = "LOSS"
@@ -119,6 +143,7 @@ def run_backtest(
                     break
 
             else:
+
                 if open_price >= stop:
                     exit_price = open_price
                     result = "LOSS"
@@ -152,8 +177,7 @@ def run_backtest(
         else:
             gross_return = (entry - exit_price) / entry
 
-        # الصفقة المغلقة تخصم رسوم الدخول والخروج.
-        # الصفقة المفتوحة تخصم رسوم الدخول فقط.
+        # رسوم الدخول والخروج
         if result == "OPEN":
             net_return = gross_return - fee_rate
         else:
@@ -173,12 +197,17 @@ def run_backtest(
         if result == "OPEN":
             break
 
-        # لا نفتح صفقة جديدة قبل إغلاق الصفقة الحالية
+        # لا نفتح صفقة أخرى قبل إغلاق الحالية
         i = exit_index + 1
 
     closed = [
         trade for trade in trades
         if trade["result"] != "OPEN"
+    ]
+
+    open_trades = [
+        trade for trade in trades
+        if trade["result"] == "OPEN"
     ]
 
     wins = [
@@ -196,6 +225,7 @@ def run_backtest(
         if closed else 0
     )
 
+    # العائد المركب للصفقات المغلقة فقط
     total_return = 1.0
 
     for trade in closed:
@@ -230,7 +260,7 @@ def run_backtest(
         "minimum_quality": min_quality,
         "total_trades": len(trades),
         "closed_trades": len(closed),
-        "open_trades": len(trades) - len(closed),
+        "open_trades": len(open_trades),
         "winning_trades": len(wins),
         "losing_trades": len(losses),
         "win_rate": round(win_rate, 2),
@@ -243,6 +273,9 @@ def run_backtest(
         ),
         "average_win_percent": round(average_win, 3),
         "average_loss_percent": round(average_loss, 3),
+        "open_trade_profit_percent": round(
+            sum(t["profit_percent"] for t in open_trades), 4
+        ),
         "fee_rate_per_side": fee_rate,
         "trades": trades
     }

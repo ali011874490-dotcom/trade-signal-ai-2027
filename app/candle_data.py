@@ -13,6 +13,27 @@ KRAKEN_PAIRS = "https://api.kraken.com/0/public/AssetPairs"
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
 
 
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def parse_timestamp(value):
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(
+            value,
+            tz=timezone.utc
+        )
+
+    timestamp = datetime.fromisoformat(
+        str(value).replace("Z", "+00:00")
+    )
+
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+
+    return timestamp.astimezone(timezone.utc)
+
+
 def convert_crypto_symbol(symbol):
     symbol = symbol.upper().replace("/", "")
 
@@ -21,7 +42,9 @@ def convert_crypto_symbol(symbol):
     elif symbol.endswith("USD"):
         base = symbol[:-3]
     else:
-        raise ValueError(f"Unsupported crypto symbol: {symbol}")
+        raise ValueError(
+            f"Unsupported crypto symbol: {symbol}"
+        )
 
     aliases = {
         "BTC": "XBT",
@@ -53,6 +76,47 @@ def convert_interval(interval):
     return intervals[interval]
 
 
+def validate_candle(candle):
+    try:
+        open_price = float(candle["open"])
+        high = float(candle["high"])
+        low = float(candle["low"])
+        close = float(candle["close"])
+        volume = float(candle.get("volume", 0) or 0)
+
+        if not all(
+            value > 0
+            for value in (
+                open_price,
+                high,
+                low,
+                close
+            )
+        ):
+            return None
+
+        if high < max(open_price, close, low):
+            return None
+
+        if low > min(open_price, close, high):
+            return None
+
+        if volume < 0:
+            return None
+
+        return {
+            "timestamp": candle["timestamp"],
+            "open": open_price,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume
+        }
+
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 async def get_crypto_candles(
     symbol="BTCUSDT",
     interval="1h",
@@ -61,18 +125,19 @@ async def get_crypto_candles(
     if limit < 200:
         raise ValueError("At least 200 candles are required")
 
-    if limit > 720:
-        limit = 720
+    limit = min(limit, 720)
 
     base = convert_crypto_symbol(symbol)
     minutes = convert_interval(interval)
 
     async with httpx.AsyncClient(timeout=30) as client:
+
         pairs_response = await client.get(
             KRAKEN_PAIRS,
             params={"assetVersion": 1}
         )
         pairs_response.raise_for_status()
+
         pairs_data = pairs_response.json()
 
         if pairs_data.get("error"):
@@ -83,9 +148,10 @@ async def get_crypto_candles(
         available_pairs = pairs_data.get("result", {})
         pair_key = None
 
+        expected = f"{base}/USD"
+
         for key, pair_info in available_pairs.items():
             wsname = pair_info.get("wsname", "")
-            expected = f"{base}/USD"
 
             if (
                 wsname.upper() == expected.upper()
@@ -115,6 +181,7 @@ async def get_crypto_candles(
         )
 
     result = data.get("result", {})
+
     candle_key = next(
         (key for key in result if key != "last"),
         None
@@ -124,25 +191,50 @@ async def get_crypto_candles(
         raise ValueError("No crypto candles returned")
 
     rows = result[candle_key]
+
+    # Kraken places the currently forming candle last.
     rows = rows[:-1]
 
-    if len(rows) < 200:
-        raise ValueError(
-            f"Only {len(rows)} completed candles available"
+    interval_seconds = minutes * 60
+    now = utc_now()
+    candles = []
+
+    for row in rows:
+
+        timestamp = datetime.fromtimestamp(
+            float(row[0]),
+            tz=timezone.utc
         )
 
-    rows = rows[-limit:]
+        # Exclude candles that are not fully completed.
+        if (
+            timestamp.timestamp() + interval_seconds
+            > now.timestamp()
+        ):
+            continue
 
-    return [
-        {
-            "open": float(c[1]),
-            "high": float(c[2]),
-            "low": float(c[3]),
-            "close": float(c[4]),
-            "volume": float(c[6])
+        candle = {
+            "timestamp": timestamp.isoformat(),
+            "open": row[1],
+            "high": row[2],
+            "low": row[3],
+            "close": row[4],
+            "volume": row[6]
         }
-        for c in rows
-    ]
+
+        valid = validate_candle(candle)
+
+        if valid:
+            candles.append(valid)
+
+    candles = candles[-limit:]
+
+    if len(candles) < 200:
+        raise ValueError(
+            f"Only {len(candles)} completed valid crypto candles available"
+        )
+
+    return candles
 
 
 async def get_forex_candles(
@@ -150,7 +242,9 @@ async def get_forex_candles(
     interval="1h",
     limit=200
 ):
-    api_key = os.getenv("TWELVE_DATA_API_KEY")
+    api_key = (
+        os.getenv("TWELVE_DATA_API_KEY") or ""
+    ).strip()
 
     if not api_key:
         raise ValueError("Twelve Data API key required")
@@ -158,16 +252,22 @@ async def get_forex_candles(
     if limit < 200:
         raise ValueError("At least 200 candles are required")
 
+    interval_minutes = convert_interval(interval)
+    interval_seconds = interval_minutes * 60
+
     async with httpx.AsyncClient(timeout=30) as client:
+
         response = await client.get(
             TWELVE_DATA_URL,
             params={
                 "symbol": symbol,
                 "interval": interval,
-                "outputsize": limit,
+                "outputsize": min(limit + 5, 5000),
+                "timezone": "UTC",
                 "apikey": api_key
             }
         )
+
         response.raise_for_status()
         data = response.json()
 
@@ -177,22 +277,47 @@ async def get_forex_candles(
         )
 
     values = data["values"]
+    now = utc_now()
+    candles = []
 
-    if len(values) < 200:
+    # Twelve Data normally returns newest candles first.
+    for item in reversed(values):
+
+        try:
+            timestamp = parse_timestamp(item["datetime"])
+
+            # Exclude the current incomplete candle.
+            if (
+                timestamp.timestamp() + interval_seconds
+                > now.timestamp()
+            ):
+                continue
+
+            candle = {
+                "timestamp": timestamp.isoformat(),
+                "open": item["open"],
+                "high": item["high"],
+                "low": item["low"],
+                "close": item["close"],
+                "volume": item.get("volume") or 0
+            }
+
+            valid = validate_candle(candle)
+
+            if valid:
+                candles.append(valid)
+
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+
+    candles = candles[-limit:]
+
+    if len(candles) < 200:
         raise ValueError(
-            f"Only {len(values)} candles available"
+            f"Only {len(candles)} completed valid candles available"
         )
 
-    return [
-        {
-            "open": float(c["open"]),
-            "high": float(c["high"]),
-            "low": float(c["low"]),
-            "close": float(c["close"]),
-            "volume": float(c.get("volume") or 0)
-        }
-        for c in reversed(values[-limit:])
-    ]
+    return candles
 
 
 async def get_silver_candles(
@@ -211,13 +336,17 @@ async def get_silver_candles(
     interval_value = dukascopy_python.INTERVAL_HOUR_1
     offer_side = dukascopy_python.OFFER_SIDE_BID
 
-    end = datetime.now(timezone.utc).replace(
+    end = utc_now().replace(
         minute=0,
         second=0,
         microsecond=0
     )
 
-    lookback_hours = max(limit * 4, limit + 72)
+    lookback_hours = max(
+        limit * 4,
+        limit + 72
+    )
+
     start = end - timedelta(hours=lookback_hours)
 
     df = await asyncio.to_thread(
@@ -230,7 +359,9 @@ async def get_silver_candles(
     )
 
     if df is None or df.empty:
-        raise ValueError("Dukascopy returned no silver candles")
+        raise ValueError(
+            "Dukascopy returned no silver candles"
+        )
 
     if "timestamp" in df.columns:
         df = df.set_index("timestamp")
@@ -240,30 +371,63 @@ async def get_silver_candles(
         for column in df.columns
     ]
 
-    required = ["open", "high", "low", "close"]
+    required = [
+        "open",
+        "high",
+        "low",
+        "close"
+    ]
 
-    if not all(column in df.columns for column in required):
-        raise ValueError("Invalid Dukascopy candle format")
+    if not all(
+        column in df.columns
+        for column in required
+    ):
+        raise ValueError(
+            "Invalid Dukascopy candle format"
+        )
 
     df = df.sort_index()
 
-    if len(df) < limit:
+    now = utc_now()
+    candles = []
+
+    for index, row in df.iterrows():
+
+        try:
+            timestamp = parse_timestamp(index)
+
+            # Exclude the current incomplete hourly candle.
+            if (
+                timestamp.timestamp() + 3600
+                > now.timestamp()
+            ):
+                continue
+
+            candle = {
+                "timestamp": timestamp.isoformat(),
+                "open": row["open"],
+                "high": row["high"],
+                "low": row["low"],
+                "close": row["close"],
+                "volume": row.get("volume", 0) or 0
+            }
+
+            valid = validate_candle(candle)
+
+            if valid:
+                candles.append(valid)
+
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+
+    candles = candles[-limit:]
+
+    if len(candles) < limit:
         raise ValueError(
-            f"Dukascopy returned only {len(df)} silver candles"
+            f"Dukascopy returned only {len(candles)} completed valid silver candles"
         )
 
-    df = df.tail(limit)
-
-    return [
-        {
-            "open": float(row["open"]),
-            "high": float(row["high"]),
-            "low": float(row["low"]),
-            "close": float(row["close"]),
-            "volume": float(row.get("volume", 0) or 0)
-        }
-        for _, row in df.iterrows()
-    ]
+    return candles
 
 
 async def get_metal_candles(
@@ -271,14 +435,21 @@ async def get_metal_candles(
     interval="1h",
     limit=200
 ):
-    if symbol.upper().replace("/", "") == "XAGUSD":
+    normalized = symbol.upper().replace("/", "")
+
+    if normalized == "XAGUSD":
         return await get_silver_candles(
             interval=interval,
             limit=limit
         )
 
-    return await get_forex_candles(
-        symbol=symbol,
-        interval=interval,
-        limit=limit
+    if normalized == "XAUUSD":
+        return await get_forex_candles(
+            symbol="XAU/USD",
+            interval=interval,
+            limit=limit
+        )
+
+    raise ValueError(
+        f"Unsupported metal symbol: {symbol}"
     )

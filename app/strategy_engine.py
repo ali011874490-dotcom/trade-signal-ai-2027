@@ -6,8 +6,11 @@ import numpy as np
 ADX_PERIOD = 14
 MIN_ADX = 20
 MIN_QUALITY_SCORE = 83
+
 EMA_SLOPE_LOOKBACK = 5
 MAX_ATR_PERCENT = 5
+
+MAX_EMA20_DISTANCE_ATR = 1.5
 
 
 def calculate_rsi(close, period=14):
@@ -157,6 +160,7 @@ def analyze_market(candles):
     if not valid_candles.all():
         return {"error": "Invalid candle high/low values"}
 
+    open_price = df["open"]
     close = df["close"]
     high = df["high"]
     low = df["low"]
@@ -234,6 +238,8 @@ def analyze_market(candles):
 
     # Latest values
     price = float(close.iloc[-1])
+    previous_candle_close = float(close.iloc[-2])
+    current_open = float(open_price.iloc[-1])
 
     current_rsi = float(rsi.iloc[-1])
 
@@ -261,6 +267,8 @@ def analyze_market(candles):
 
     values = [
         price,
+        previous_candle_close,
+        current_open,
         current_rsi,
         current_ema20,
         current_ema50,
@@ -311,6 +319,26 @@ def analyze_market(candles):
 
     buy_slope_confirmed = ema50_slope_percent > 0
     sell_slope_confirmed = ema50_slope_percent < 0
+
+    # Last candle direction confirmation
+    bullish_candle = (
+        price > current_open
+        and price > previous_candle_close
+    )
+
+    bearish_candle = (
+        price < current_open
+        and price < previous_candle_close
+    )
+
+    # Avoid entering too far from EMA20
+    ema20_distance_atr = (
+        abs(price - current_ema20) / current_atr
+    )
+
+    price_not_overextended = (
+        ema20_distance_atr <= MAX_EMA20_DISTANCE_ATR
+    )
 
     buy = 0
     sell = 0
@@ -382,7 +410,7 @@ def analyze_market(candles):
 
     rejection_message = None
 
-    # Trend-strength and direction filters
+    # Entry confirmation filters
     if direction == "BUY":
 
         if current_adx < MIN_ADX:
@@ -399,6 +427,18 @@ def analyze_market(candles):
             direction = "WAIT"
             rejection_message = (
                 "EMA50 slope does not confirm BUY"
+            )
+
+        elif not bullish_candle:
+            direction = "WAIT"
+            rejection_message = (
+                "Latest candle does not confirm BUY"
+            )
+
+        elif not price_not_overextended:
+            direction = "WAIT"
+            rejection_message = (
+                "Price is too far above or below EMA20"
             )
 
     elif direction == "SELL":
@@ -419,6 +459,18 @@ def analyze_market(candles):
                 "EMA50 slope does not confirm SELL"
             )
 
+        elif not bearish_candle:
+            direction = "WAIT"
+            rejection_message = (
+                "Latest candle does not confirm SELL"
+            )
+
+        elif not price_not_overextended:
+            direction = "WAIT"
+            rejection_message = (
+                "Price is too far above or below EMA20"
+            )
+
     result = {
         "direction": direction,
         "quality_score": quality_score,
@@ -433,6 +485,13 @@ def analyze_market(candles):
         "ema50_slope_percent": round(
             ema50_slope_percent, 5
         ),
+
+        "ema20_distance_atr": round(
+            ema20_distance_atr, 4
+        ),
+
+        "bullish_candle": bullish_candle,
+        "bearish_candle": bearish_candle,
 
         "macd": round(current_macd, 8),
         "macd_signal": round(current_macd_signal, 8),

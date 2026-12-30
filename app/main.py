@@ -114,7 +114,8 @@ async def backtest(
 
         return run_backtest(
             candles,
-            min_quality=min_quality
+            min_quality=min_quality,
+            symbol=symbol
         )
 
     except HTTPException:

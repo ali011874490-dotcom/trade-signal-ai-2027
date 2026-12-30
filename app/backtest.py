@@ -2,9 +2,12 @@
 from app.signal_engine import generate_signal
 
 
+MIN_BACKTEST_QUALITY = 83
+
+
 def run_backtest(
     candles,
-    min_quality=60,
+    min_quality=MIN_BACKTEST_QUALITY,
     fee_rate=0.0005
 ):
     if not isinstance(candles, list) or len(candles) < 220:
@@ -149,7 +152,12 @@ def run_backtest(
         else:
             gross_return = (entry - exit_price) / entry
 
-        net_return = gross_return - (fee_rate * 2)
+        # الصفقة المغلقة تخصم رسوم الدخول والخروج.
+        # الصفقة المفتوحة تخصم رسوم الدخول فقط.
+        if result == "OPEN":
+            net_return = gross_return - fee_rate
+        else:
+            net_return = gross_return - (fee_rate * 2)
 
         trades.append({
             "direction": direction,
@@ -219,6 +227,7 @@ def run_backtest(
     )
 
     return {
+        "minimum_quality": min_quality,
         "total_trades": len(trades),
         "closed_trades": len(closed),
         "open_trades": len(trades) - len(closed),

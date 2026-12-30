@@ -32,6 +32,10 @@ def is_silver_symbol(symbol):
     return normalized in ("XAGUSD", "XAGUSDT")
 
 
+def clamp(value, minimum=0, maximum=100):
+    return max(minimum, min(maximum, value))
+
+
 def calculate_rsi(close, period=14):
     delta = close.diff()
 
@@ -142,6 +146,70 @@ def calculate_adx(high, low, close, period=ADX_PERIOD):
     return adx, plus_di, minus_di
 
 
+def calculate_silver_quality(
+    indicator_score,
+    adx,
+    di_gap,
+    ema_slope_percent,
+    candle_body_atr,
+    ema_distance_atr
+):
+    # Indicator agreement: 60% of final score
+    indicator_component = clamp(indicator_score)
+
+    # ADX strength: 25 to 40
+    adx_component = clamp(
+        ((adx - 25) / 15) * 100
+    )
+
+    # Directional movement gap: 5 to 20
+    di_component = clamp(
+        ((di_gap - 5) / 15) * 100
+    )
+
+    # EMA50 slope strength
+    slope_component = clamp(
+        (abs(ema_slope_percent) / 0.20) * 100
+    )
+
+    # Candle body strength relative to ATR
+    candle_component = clamp(
+        (candle_body_atr / 0.50) * 100
+    )
+
+    # Prefer price not too far from EMA20
+    distance_component = clamp(
+        (1 - (ema_distance_atr / MAX_EMA20_DISTANCE_ATR))
+        * 100
+    )
+
+    confirmation_component = (
+        adx_component
+        + di_component
+        + slope_component
+        + candle_component
+        + distance_component
+    ) / 5
+
+    final_score = (
+        indicator_component * 0.60
+        + confirmation_component * 0.40
+    )
+
+    return {
+        "quality_score": int(round(clamp(final_score))),
+        "indicator_score": int(round(indicator_component)),
+        "confirmation_score": int(
+            round(confirmation_component)
+        ),
+        "adx_strength_score": int(round(adx_component)),
+        "di_strength_score": int(round(di_component)),
+        "ema_slope_score": int(round(slope_component)),
+        "candle_strength_score": int(round(candle_component)),
+        "ema_distance_score": int(round(distance_component))
+    }
+
+
 def analyze_market(candles, symbol=None):
 
     if not isinstance(candles, list) or len(candles) < 220:
@@ -165,7 +233,7 @@ def analyze_market(candles, symbol=None):
     prices = df[required].to_numpy(dtype=float)
 
     if not np.isfinite(prices).all():
-        return {"error": "Invalid market prices"}
+        return {"error": "Invalid candle data"}
 
     if (df[required] <= 0).any().any():
         return {"error": "Market prices must be positive"}
@@ -321,6 +389,10 @@ def analyze_market(candles, symbol=None):
         and price < previous_candle_close
     )
 
+    candle_body_atr = (
+        abs(price - current_open) / current_atr
+    )
+
     ema20_distance_atr = (
         abs(price - current_ema20) / current_atr
     )
@@ -395,7 +467,7 @@ def analyze_market(candles, symbol=None):
     )
 
     quality_score = raw_quality_score
-
+    silver_quality_details = None
     rejection_message = None
 
     if direction == "BUY":
@@ -433,7 +505,7 @@ def analyze_market(candles, symbol=None):
         elif not price_not_overextended:
             direction = "WAIT"
             rejection_message = (
-                "Price is too far above or below EMA20"
+                "Price is too far from EMA20"
             )
 
     elif direction == "SELL":
@@ -471,13 +543,25 @@ def analyze_market(candles, symbol=None):
         elif not price_not_overextended:
             direction = "WAIT"
             rejection_message = (
-                "Price is too far above or below EMA20"
+                "Price is too far from EMA20"
             )
 
-    # Silver: do not display a high quality score for a WAIT result.
-    # Keep the original indicator score separately for diagnostics.
-    if silver_mode and direction == "WAIT":
-        quality_score = min(raw_quality_score, 82)
+    if silver_mode:
+
+        if direction in ("BUY", "SELL"):
+            silver_quality_details = calculate_silver_quality(
+                indicator_score=raw_quality_score,
+                adx=current_adx,
+                di_gap=di_gap,
+                ema_slope_percent=ema50_slope_percent,
+                candle_body_atr=candle_body_atr,
+                ema_distance_atr=ema20_distance_atr
+            )
+
+            quality_score = silver_quality_details["quality_score"]
+
+        else:
+            quality_score = 0
 
     result = {
         "direction": direction,
@@ -500,6 +584,8 @@ def analyze_market(candles, symbol=None):
 
         "bullish_candle": bullish_candle,
         "bearish_candle": bearish_candle,
+
+        "candle_body_atr": round(candle_body_atr, 4),
 
         "macd": round(current_macd, 8),
         "macd_signal": round(current_macd_signal, 8),
@@ -527,6 +613,11 @@ def analyze_market(candles, symbol=None):
 
     if silver_mode:
         result["raw_quality_score"] = raw_quality_score
+
+        if silver_quality_details:
+            result["silver_quality_details"] = (
+                silver_quality_details
+            )
 
     if rejection_message:
         result["message"] = rejection_message

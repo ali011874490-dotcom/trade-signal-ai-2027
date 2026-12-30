@@ -19,6 +19,9 @@ app = FastAPI(
 )
 
 
+BACKTEST_CANDLE_LIMIT = 700
+
+
 @app.get("/")
 def home():
     return {
@@ -78,7 +81,7 @@ async def backtest(
             candles = await get_crypto_candles(
                 symbol=symbol,
                 interval="1h",
-                limit=300
+                limit=BACKTEST_CANDLE_LIMIT
             )
 
         elif symbol in [
@@ -89,7 +92,7 @@ async def backtest(
             candles = await get_forex_candles(
                 symbol=symbol,
                 interval="1h",
-                limit=300
+                limit=BACKTEST_CANDLE_LIMIT
             )
 
         elif symbol in [
@@ -99,7 +102,7 @@ async def backtest(
             candles = await get_metal_candles(
                 symbol=symbol,
                 interval="1h",
-                limit=300
+                limit=BACKTEST_CANDLE_LIMIT
             )
 
         else:

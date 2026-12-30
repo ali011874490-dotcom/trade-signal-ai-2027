@@ -38,7 +38,12 @@ def calculate_atr(candles, period=ATR_PERIOD):
 
 def generate_signal(symbol, candles):
 
-    analysis = analyze_market(candles)
+    # Pass the symbol so the strategy can apply
+    # the silver-only filter to XAG/USD.
+    analysis = analyze_market(
+        candles,
+        symbol=symbol
+    )
 
     if "error" in analysis:
         return {
@@ -57,7 +62,11 @@ def generate_signal(symbol, candles):
             "direction": "WAIT",
             "price": price,
             "quality_score": quality_score,
-            "message": "No clear trading opportunity"
+            "message": analysis.get(
+                "message",
+                "No clear trading opportunity"
+            ),
+            "analysis": analysis
         }
 
     if quality_score < MIN_QUALITY_SCORE:
@@ -67,7 +76,8 @@ def generate_signal(symbol, candles):
             "price": price,
             "quality_score": quality_score,
             "message": "Signal rejected: quality score below 83",
-            "rejected_direction": direction
+            "rejected_direction": direction,
+            "analysis": analysis
         }
 
     if price <= 0:

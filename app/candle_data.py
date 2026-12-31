@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import dukascopy_python
 from dukascopy_python import instruments as duka_instruments
-
+from app.twelve_data_client import request_twelve_data as shared_twelve_request
 
 KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
 KRAKEN_PAIRS = "https://api.kraken.com/0/public/AssetPairs"

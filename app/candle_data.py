@@ -13,7 +13,6 @@ KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
 KRAKEN_PAIRS = "https://api.kraken.com/0/public/AssetPairs"
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
 
-# Cache settings
 CACHE_TTL_SECONDS = 300
 TWELVE_DATA_MIN_REQUEST_INTERVAL = 15
 
@@ -30,10 +29,7 @@ def utc_now():
 
 def parse_timestamp(value):
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(
-            value,
-            tz=timezone.utc
-        )
+        return datetime.fromtimestamp(value, tz=timezone.utc)
 
     timestamp = datetime.fromisoformat(
         str(value).replace("Z", "+00:00")
@@ -53,9 +49,7 @@ def convert_crypto_symbol(symbol):
     elif symbol.endswith("USD"):
         base = symbol[:-3]
     else:
-        raise ValueError(
-            f"Unsupported crypto symbol: {symbol}"
-        )
+        raise ValueError(f"Unsupported crypto symbol: {symbol}")
 
     aliases = {
         "BTC": "XBT",
@@ -97,12 +91,7 @@ def validate_candle(candle):
 
         if not all(
             value > 0
-            for value in (
-                open_price,
-                high,
-                low,
-                close
-            )
+            for value in (open_price, high, low, close)
         ):
             return None
 
@@ -157,7 +146,6 @@ async def request_twelve_data(params):
 
     async with _twelve_lock:
         elapsed = time.monotonic() - _last_twelve_request
-
         wait_time = (
             TWELVE_DATA_MIN_REQUEST_INTERVAL - elapsed
         )
@@ -168,23 +156,48 @@ async def request_twelve_data(params):
         _last_twelve_request = time.monotonic()
 
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.get(
-                TWELVE_DATA_URL,
-                params=params
-            )
+            try:
+                response = await client.get(
+                    TWELVE_DATA_URL,
+                    params=params
+                )
+                response.raise_for_status()
 
-            response.raise_for_status()
-            data = response.json()
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+
+                if status_code == 429:
+                    raise ValueError(
+                        "Twelve Data rate limit exceeded (HTTP 429)"
+                    ) from None
+
+                raise ValueError(
+                    f"Twelve Data HTTP error ({status_code})"
+                ) from None
+
+            except httpx.RequestError:
+                raise ValueError(
+                    "Twelve Data connection error"
+                ) from None
+
+            try:
+                data = response.json()
+            except ValueError:
+                raise ValueError(
+                    "Twelve Data returned invalid JSON"
+                ) from None
 
     if not isinstance(data, dict) or "values" not in data:
-        message = data.get(
-            "message",
-            data.get("status", "Candle data unavailable")
-        ) if isinstance(data, dict) else "Invalid response"
-
-        raise ValueError(
-            f"Twelve Data error: {message}"
+        message = (
+            data.get(
+                "message",
+                data.get("status", "Candle data unavailable")
+            )
+            if isinstance(data, dict)
+            else "Invalid response"
         )
+
+        raise ValueError(f"Twelve Data error: {message}")
 
     return data
 
@@ -203,7 +216,6 @@ async def get_crypto_candles(
     minutes = convert_interval(interval)
 
     async with httpx.AsyncClient(timeout=30) as client:
-
         pairs_response = await client.get(
             KRAKEN_PAIRS,
             params={"assetVersion": 1}
@@ -219,7 +231,6 @@ async def get_crypto_candles(
 
         available_pairs = pairs_data.get("result", {})
         pair_key = None
-
         expected = f"{base}/USD"
 
         for key, pair_info in available_pairs.items():
@@ -248,12 +259,9 @@ async def get_crypto_candles(
         data = response.json()
 
     if data.get("error"):
-        raise ValueError(
-            f"Kraken OHLC error: {data['error']}"
-        )
+        raise ValueError(f"Kraken OHLC error: {data['error']}")
 
     result = data.get("result", {})
-
     candle_key = next(
         (key for key in result if key != "last"),
         None
@@ -262,24 +270,19 @@ async def get_crypto_candles(
     if not candle_key:
         raise ValueError("No crypto candles returned")
 
-    rows = result[candle_key]
-    rows = rows[:-1]
+    rows = result[candle_key][:-1]
 
     interval_seconds = minutes * 60
     now = utc_now()
     candles = []
 
     for row in rows:
-
         timestamp = datetime.fromtimestamp(
             float(row[0]),
             tz=timezone.utc
         )
 
-        if (
-            timestamp.timestamp() + interval_seconds
-            > now.timestamp()
-        ):
+        if timestamp.timestamp() + interval_seconds > now.timestamp():
             continue
 
         candle = {
@@ -349,14 +352,10 @@ async def get_forex_candles(
     candles = []
 
     for item in reversed(values):
-
         try:
             timestamp = parse_timestamp(item["datetime"])
 
-            if (
-                timestamp.timestamp() + interval_seconds
-                > now.timestamp()
-            ):
+            if timestamp.timestamp() + interval_seconds > now.timestamp():
                 continue
 
             candle = {
@@ -415,11 +414,7 @@ async def get_silver_candles(
         microsecond=0
     )
 
-    lookback_hours = max(
-        limit * 4,
-        limit + 72
-    )
-
+    lookback_hours = max(limit * 4, limit + 72)
     start = end - timedelta(hours=lookback_hours)
 
     df = await asyncio.to_thread(
@@ -432,32 +427,17 @@ async def get_silver_candles(
     )
 
     if df is None or df.empty:
-        raise ValueError(
-            "Dukascopy returned no silver candles"
-        )
+        raise ValueError("Dukascopy returned no silver candles")
 
     if "timestamp" in df.columns:
         df = df.set_index("timestamp")
 
-    df.columns = [
-        str(column).lower()
-        for column in df.columns
-    ]
+    df.columns = [str(column).lower() for column in df.columns]
 
-    required = [
-        "open",
-        "high",
-        "low",
-        "close"
-    ]
+    required = ["open", "high", "low", "close"]
 
-    if not all(
-        column in df.columns
-        for column in required
-    ):
-        raise ValueError(
-            "Invalid Dukascopy candle format"
-        )
+    if not all(column in df.columns for column in required):
+        raise ValueError("Invalid Dukascopy candle format")
 
     df = df.sort_index()
 
@@ -465,14 +445,10 @@ async def get_silver_candles(
     candles = []
 
     for index, row in df.iterrows():
-
         try:
             timestamp = parse_timestamp(index)
 
-            if (
-                timestamp.timestamp() + 3600
-                > now.timestamp()
-            ):
+            if timestamp.timestamp() + 3600 > now.timestamp():
                 continue
 
             candle = {
@@ -527,6 +503,4 @@ async def get_metal_candles(
             limit=limit
         )
 
-    raise ValueError(
-        f"Unsupported metal symbol: {symbol}"
-    )
+    raise ValueError(f"Unsupported metal symbol: {symbol}")

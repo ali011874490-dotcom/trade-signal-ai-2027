@@ -19,12 +19,14 @@ h2{font-size:19px;color:#43d9a3}
 .card strong{display:block;font-size:17px;margin-bottom:8px}
 .price{font-size:19px;color:#fff}
 .signal{margin-top:12px;background:#17263c;padding:13px;border-radius:12px}
-.signal p{margin:7px 0;color:#c7d3e2}
+.signal p{margin:7px 0;color:#c7d3e2;overflow-wrap:anywhere}
+.signal-title{color:#43d9a3;font-size:18px}
 .wait{color:#ffc65c}
 .buy{color:#43d9a3}
 .sell{color:#ff7777}
 button{width:100%;padding:14px;border:0;border-radius:10px;background:#43d9a3;color:#071521;font-size:17px;font-weight:bold;margin:15px 0;cursor:pointer}
 small{color:#aab8ca}
+.section{border-top:1px solid #30415a;margin-top:12px;padding-top:8px}
 footer{text-align:center;color:#8292a8;padding:20px}
 @media(max-width:400px){.grid{grid-template-columns:1fr}}
 </style>
@@ -36,50 +38,172 @@ footer{text-align:center;color:#8292a8;padding:20px}
 </header>
 <main>
 <div class="status" id="status">جاري الاتصال بالخادم...</div>
+
 <h2>أسعار الأسواق</h2>
 <div class="grid" id="prices">جاري تحميل الأسعار...</div>
+
 <h2>إشارات التداول</h2>
 <button onclick="loadData()">تحديث البيانات</button>
 <div id="signals">جاري تحميل الإشارات...</div>
 </main>
+
 <footer>Trade Signal AI © 2026</footer>
+
 <script>
 const API = "https://trade-signal-ai-2027-production.up.railway.app";
+
+function escapeHTML(value){
+return String(value ?? "").replace(/[&<>"']/g, c => ({
+"&":"&amp;",
+"<":"&lt;",
+">":"&gt;",
+'"':"&quot;",
+"'":"&#39;"
+}[c]));
+}
+
+function formatPrice(value){
+const n=Number(value);
+return Number.isFinite(n)?n.toLocaleString("en-US",{maximumFractionDigits:6}):"غير متاح";
+}
+
+function trendName(value){
+const names={
+UPTREND:"صاعد",
+DOWNTREND:"هابط",
+SIDEWAYS:"عرضي",
+MIXED:"مختلط"
+};
+return names[value] || value || "غير متاح";
+}
+
+function getLevels(analysis){
+const sr=analysis?.support_resistance;
+if(!sr) return {supports:[],resistances:[]};
+
+const supports=sr.supports || [];
+const resistances=sr.resistances || [];
+
+return {
+supports:Array.isArray(supports)?supports:[],
+resistances:Array.isArray(resistances)?resistances:[]
+};
+}
+
+function levelText(level){
+if(typeof level==="number") return formatPrice(level);
+if(typeof level==="string") return escapeHTML(level);
+if(level && typeof level==="object"){
+return formatPrice(level.price ?? level.level ?? level.value);
+}
+return "غير متاح";
+}
+
+function renderLevels(title,levels){
+if(!levels.length) return `<p>${title}: غير متاح</p>`;
+return `<p>${title}: ${levels.slice(0,3).map(levelText).join(" | ")}</p>`;
+}
+
+function renderSignal(x){
+const direction=x.direction || "WAIT";
+const analysis=x.analysis || {};
+const cls=direction==="BUY"?"buy":direction==="SELL"?"sell":"wait";
+const levels=getLevels(analysis);
+
+let html=`
+<div class="signal">
+<strong class="signal-title">${escapeHTML(x.symbol)}</strong>
+<p>الاتجاه: <b class="${cls}">${escapeHTML(direction)}</b></p>
+<p>جودة الإشارة: ${formatPrice(x.quality_score)}%</p>
+<p>${escapeHTML(x.message || "لا توجد تفاصيل إضافية")}</p>
+
+<div class="section">
+<strong>تحليل السوق</strong>
+<p>اتجاه السوق: ${escapeHTML(trendName(analysis.market_trend))}</p>
+<p>الاتجاه الفني: ${escapeHTML(trendName(analysis.direction))}</p>
+</div>
+
+<div class="section">
+<strong>الدعم والمقاومة</strong>
+${renderLevels("الدعم",levels.supports)}
+${renderLevels("المقاومة",levels.resistances)}
+</div>`;
+
+if(direction==="BUY" || direction==="SELL"){
+html+=`
+<div class="section">
+<strong>تفاصيل الصفقة</strong>
+<p>سعر الدخول: ${formatPrice(x.entry_price ?? analysis.entry_price)}</p>
+<p>وقف الخسارة: ${formatPrice(x.stop_loss ?? analysis.stop_loss)}</p>
+<p>الهدف الأول: ${formatPrice(x.take_profit_1 ?? analysis.take_profit_1)}</p>
+<p>الهدف الثاني: ${formatPrice(x.take_profit_2 ?? analysis.take_profit_2)}</p>
+<p>الهدف الثالث: ${formatPrice(x.take_profit_3 ?? analysis.take_profit_3)}</p>
+</div>`;
+}
+
+html+="</div>";
+return html;
+}
+
 async function loadData(){
 const status=document.getElementById("status");
 const prices=document.getElementById("prices");
 const signals=document.getElementById("signals");
+
 status.textContent="جاري تحديث البيانات...";
+
 try{
 const [p,s]=await Promise.all([
-fetch(API+"/prices").then(r=>r.json()),
-fetch(API+"/signals").then(r=>r.json())
+fetch(API+"/prices").then(r=>{
+if(!r.ok) throw new Error("Prices error");
+return r.json();
+}),
+fetch(API+"/signals").then(r=>{
+if(!r.ok) throw new Error("Signals error");
+return r.json();
+})
 ]);
+
 const crypto=(p.crypto||[]).slice(0,8);
 let html="";
+
 crypto.forEach(x=>{
-html+=`<div class="card"><strong>${x.name||x.symbol}</strong><div class="price">$${Number(x.price).toLocaleString("en-US")}</div><small>${x.symbol}</small></div>`;
+html+=`
+<div class="card">
+<strong>${escapeHTML(x.name||x.symbol)}</strong>
+<div class="price">$${formatPrice(x.price)}</div>
+<small>${escapeHTML(x.symbol)}</small>
+</div>`;
 });
+
 ["forex","gold","silver"].forEach(key=>{
 const items=Array.isArray(p[key])?p[key]:p[key]?[p[key]]:[];
 items.forEach(x=>{
-html+=`<div class="card"><strong>${x.symbol||key}</strong><div class="price">${Number(x.price).toLocaleString("en-US")}</div><small>${key}</small></div>`;
+html+=`
+<div class="card">
+<strong>${escapeHTML(x.symbol||key)}</strong>
+<div class="price">${formatPrice(x.price)}</div>
+<small>${escapeHTML(key)}</small>
+</div>`;
 });
 });
+
 prices.innerHTML=html||"لا توجد أسعار متاحة";
-signals.innerHTML="";
-(s.signals||[]).forEach(x=>{
-const direction=x.direction||"WAIT";
-const cls=direction==="BUY"?"buy":direction==="SELL"?"sell":"wait";
-signals.innerHTML+=`<div class="signal"><strong>${x.symbol}</strong><p>الاتجاه: <b class="${cls}">${direction}</b></p><p>جودة الإشارة: ${x.quality_score}%</p><p>${x.message||""}</p></div>`;
-});
+
+const signalList=s.signals||[];
+signals.innerHTML=signalList.length
+?signalList.map(renderSignal).join("")
+:"لا توجد إشارات متاحة";
+
 status.textContent="تم الاتصال بالخادم بنجاح";
+
 }catch(e){
 status.textContent="تعذر تحميل البيانات. حاول التحديث.";
 prices.textContent="تعذر تحميل الأسعار";
 signals.textContent="تعذر تحميل الإشارات";
 }
 }
+
 loadData();
 </script>
 </body>

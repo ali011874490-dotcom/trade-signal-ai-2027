@@ -1,4 +1,3 @@
-
 import math
 from datetime import datetime, timezone
 
@@ -130,7 +129,8 @@ def simulate_target(
     min_quality,
     fee_rate,
     slippage_rate,
-    max_entry_deviation
+    max_entry_deviation,
+    require_candle_confirmation=True
 ):
     trades = []
     rejected_entries = 0
@@ -143,7 +143,11 @@ def simulate_target(
         history = candles[:i + 1]
 
         try:
-            signal = generate_signal(symbol, history)
+            signal = generate_signal(
+                symbol,
+                history,
+                require_candle_confirmation=require_candle_confirmation
+            )
 
             if not isinstance(signal, dict):
                 invalid_signals += 1
@@ -447,6 +451,9 @@ def simulate_target(
 
     return {
         "target_number": target_index + 1,
+        "candle_confirmation_required": (
+            require_candle_confirmation
+        ),
         "total_trades": len(trades),
         "closed_trades": len(closed),
         "open_trades": len(open_trades),
@@ -491,10 +498,16 @@ def run_backtest(
     fee_rate=0.0005,
     slippage_rate=DEFAULT_SLIPPAGE,
     max_entry_deviation=MAX_ENTRY_DEVIATION,
-    symbol="BACKTEST"
+    symbol="BACKTEST",
+    require_candle_confirmation=True
 ):
     if not isinstance(symbol, str) or not symbol.strip():
         return {"error": "Invalid symbol"}
+
+    if not isinstance(require_candle_confirmation, bool):
+        return {
+            "error": "require_candle_confirmation must be boolean"
+        }
 
     symbol = symbol.strip().upper()
 
@@ -548,12 +561,16 @@ def run_backtest(
             min_quality=min_quality,
             fee_rate=fee_rate,
             slippage_rate=slippage_rate,
-            max_entry_deviation=max_entry_deviation
+            max_entry_deviation=max_entry_deviation,
+            require_candle_confirmation=require_candle_confirmation
         )
 
     return {
         "symbol": symbol,
         "minimum_quality": min_quality,
+        "candle_confirmation_required": (
+            require_candle_confirmation
+        ),
         "fee_rate_per_side": fee_rate,
         "slippage_rate_per_side": slippage_rate,
         "max_entry_deviation_percent": round(

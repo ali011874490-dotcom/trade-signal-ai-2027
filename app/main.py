@@ -1,3 +1,4 @@
+
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -70,7 +71,13 @@ async def prices():
 
 @app.get("/signals")
 async def signals():
-    return await scan_markets()
+    try:
+        return await scan_markets()
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Signal data unavailable"
+        )
 
 
 @app.get("/backtest")
@@ -134,8 +141,8 @@ async def backtest(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
         raise HTTPException(
             status_code=503,
-            detail=f"Backtest error: {type(e).__name__}: {str(e)}"
+            detail="Backtest data unavailable. Please try again later."
         )

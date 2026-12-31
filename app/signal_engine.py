@@ -56,11 +56,15 @@ def generate_signal(symbol, candles):
     price = float(analysis["price"])
     quality_score = analysis["quality_score"]
 
+    # Timestamp of the latest completed candle.
+    candle_time = candles[-1].get("timestamp")
+
     if direction == "WAIT":
         return {
             "symbol": symbol,
             "direction": "WAIT",
             "price": price,
+            "candle_time": candle_time,
             "quality_score": quality_score,
             "message": analysis.get(
                 "message",
@@ -74,6 +78,7 @@ def generate_signal(symbol, candles):
             "symbol": symbol,
             "direction": "WAIT",
             "price": price,
+            "candle_time": candle_time,
             "quality_score": quality_score,
             "message": "Signal rejected: quality score below 83",
             "rejected_direction": direction,
@@ -121,6 +126,7 @@ def generate_signal(symbol, candles):
             "symbol": symbol,
             "direction": "WAIT",
             "price": price,
+            "candle_time": candle_time,
             "quality_score": quality_score,
             "message": "Unsupported signal direction"
         }
@@ -138,6 +144,7 @@ def generate_signal(symbol, candles):
         "atr": round(atr, 8),
         "stop_distance": round(stop_distance, 8),
         "risk_reward": [1, 2, 3],
+        "candle_time": candle_time,
         "quality_score": quality_score,
         "analysis": analysis,
         "status": "generated"

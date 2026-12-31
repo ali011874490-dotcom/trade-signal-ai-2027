@@ -134,8 +134,8 @@ async def backtest(
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as e:
         raise HTTPException(
             status_code=503,
-            detail="Backtest data unavailable"
+            detail=f"Backtest error: {type(e).__name__}: {str(e)}"
         )

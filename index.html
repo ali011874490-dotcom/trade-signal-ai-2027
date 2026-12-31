@@ -57,7 +57,11 @@ footer{text-align:center;color:#8292a8;padding:20px}
 
 <h2>إشارات التداول</h2>
 <button onclick="loadData()">تحديث البيانات</button>
-<div id="lastUpdate" class="status">آخر تحديث: لم يتم التحديث بعد</div>
+
+<div id="lastUpdate" class="status">
+آخر تحديث: لم يتم التحديث بعد
+</div>
+
 <div id="signals">جاري تحميل الإشارات...</div>
 </main>
 
@@ -111,8 +115,7 @@ const translations=[
 ["BUY rejected: resistance is too close","تم رفض الشراء لأن مستوى المقاومة قريب من السعر."],
 ["No confirmed trading opportunity","لا توجد فرصة تداول مؤكدة حالياً."],
 ["No clear trading opportunity","لا توجد فرصة تداول واضحة حالياً."],
-["No confirmed trading signal","لا توجد إشارة تداول مؤكدة."],
-["No confirmed trading opportunity","لا توجد فرصة تداول مؤكدة حالياً."]
+["No confirmed trading signal","لا توجد إشارة تداول مؤكدة."]
 ];
 
 for(const item of translations){
@@ -169,7 +172,8 @@ const levels=getLevels(analysis);
 const quality=Number(x.quality_score??0);
 const rawQuality=analysis.raw_quality_score;
 
-const safeQuality=Number.isFinite(quality)?Math.max(0,Math.min(100,quality)):0;
+const safeQuality=Number.isFinite(quality)
+?Math.max(0,Math.min(100,quality)):0;
 
 const qualityColor=safeQuality>=83?"quality-green":
 safeQuality>=60?"quality-yellow":"quality-red";
@@ -243,6 +247,7 @@ async function loadData(){
 const status=document.getElementById("status");
 const prices=document.getElementById("prices");
 const signals=document.getElementById("signals");
+const lastUpdate=document.getElementById("lastUpdate");
 
 status.textContent="جاري تحديث البيانات...";
 
@@ -290,12 +295,26 @@ signals.innerHTML=signalList.length
 ?signalList.map(renderSignal).join("")
 :"لا توجد إشارات متاحة";
 
+const updateTime=new Date().toLocaleString("ar-SD",{
+timeZone:"Africa/Khartoum",
+year:"numeric",
+month:"2-digit",
+day:"2-digit",
+hour:"2-digit",
+minute:"2-digit",
+second:"2-digit",
+hour12:true
+});
+
+lastUpdate.textContent="آخر تحديث للإشارات: "+updateTime;
+
 status.textContent="تم الاتصال بالخادم بنجاح";
 
 }catch(e){
 status.textContent="تعذر تحميل البيانات. حاول التحديث.";
 prices.textContent="تعذر تحميل الأسعار";
 signals.textContent="تعذر تحميل الإشارات";
+lastUpdate.textContent="تعذر تحديث وقت الإشارات";
 }
 }
 

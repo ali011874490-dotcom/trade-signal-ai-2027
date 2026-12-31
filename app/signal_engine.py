@@ -1,4 +1,3 @@
-
 from app.strategy_engine import analyze_market
 
 
@@ -36,13 +35,15 @@ def calculate_atr(candles, period=ATR_PERIOD):
     return sum(recent_ranges) / period
 
 
-def generate_signal(symbol, candles):
-
-    # Pass the symbol so the strategy can apply
-    # the silver-only filter to XAG/USD.
+def generate_signal(
+    symbol,
+    candles,
+    require_candle_confirmation=True
+):
     analysis = analyze_market(
         candles,
-        symbol=symbol
+        symbol=symbol,
+        require_candle_confirmation=require_candle_confirmation
     )
 
     if "error" in analysis:
@@ -56,7 +57,6 @@ def generate_signal(symbol, candles):
     price = float(analysis["price"])
     quality_score = analysis["quality_score"]
 
-    # Timestamp of the latest completed candle.
     candle_time = candles[-1].get("timestamp")
 
     if direction == "WAIT":

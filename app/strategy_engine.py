@@ -1,4 +1,3 @@
-
 import pandas as pd
 import numpy as np
 
@@ -11,25 +10,20 @@ EMA_SLOPE_LOOKBACK = 5
 MAX_ATR_PERCENT = 5
 MAX_EMA20_DISTANCE_ATR = 2.0
 
-# RSI overextension filters
 MAX_BUY_RSI = 75
 MIN_SELL_RSI = 25
 
-# Support and resistance filter
 SR_LOOKBACK = 100
 PIVOT_WINDOW = 3
 SR_MAX_LEVELS = 5
 MIN_SR_DISTANCE_ATR = 0.5
 
-# Silver-only filters
 SILVER_MIN_ADX = 25
 SILVER_MIN_DI_GAP = 5
 
-# Forex quality scoring
 FOREX_MIN_ADX = 20
 FOREX_MIN_DI_GAP = 3
 
-# Breakout detection
 BREAKOUT_LOOKBACK = 3
 
 
@@ -320,7 +314,6 @@ def calculate_support_resistance(
     window = PIVOT_WINDOW
 
     for i in range(window, len(recent) - window):
-
         local_highs = highs[
             i - window:i + window + 1
         ]
@@ -523,7 +516,6 @@ def detect_breakout(
     )
 
     if previous_resistance is not None:
-
         level = float(previous_resistance)
 
         touched_above = (
@@ -548,7 +540,6 @@ def detect_breakout(
             message = "Possible false bullish breakout"
 
     if previous_support is not None:
-
         level = float(previous_support)
 
         touched_below = (
@@ -588,10 +579,17 @@ def detect_breakout(
     }
 
 
-def analyze_market(candles, symbol=None):
+def analyze_market(
+    candles,
+    symbol=None,
+    require_candle_confirmation=True
+):
 
     if not isinstance(candles, list) or len(candles) < 220:
         return {"error": "Need at least 220 candles"}
+
+    if not isinstance(require_candle_confirmation, bool):
+        return {"error": "Invalid candle confirmation setting"}
 
     silver_mode = is_silver_symbol(symbol)
     forex_mode = is_forex_symbol(symbol)
@@ -759,7 +757,6 @@ def analyze_market(candles, symbol=None):
 
     atr_percent = (current_atr / price) * 100
 
-    # RSI filter status
     rsi_filter = {
         "max_buy_rsi": MAX_BUY_RSI,
         "min_sell_rsi": MIN_SELL_RSI,
@@ -796,7 +793,6 @@ def analyze_market(candles, symbol=None):
     )
 
     if atr_percent > MAX_ATR_PERCENT:
-
         result = {
             "direction": "WAIT",
             "quality_score": 0,
@@ -858,7 +854,6 @@ def analyze_market(candles, symbol=None):
     buy = 0
     sell = 0
 
-    # EMA trend alignment
     if (
         current_ema20 > current_ema50
         and current_ema50 > current_ema200
@@ -873,14 +868,12 @@ def analyze_market(candles, symbol=None):
     ):
         sell += 2
 
-    # RSI momentum
     if 52 <= current_rsi <= 68:
         buy += 1
 
     elif 32 <= current_rsi <= 48:
         sell += 1
 
-    # MACD momentum
     if (
         current_macd > current_macd_signal
         and current_histogram > 0
@@ -893,7 +886,6 @@ def analyze_market(candles, symbol=None):
     ):
         sell += 2
 
-    # Bollinger position
     if (
         current_middle < price < current_upper
         and current_ema20 > current_ema50
@@ -950,7 +942,11 @@ def analyze_market(candles, symbol=None):
             direction = "WAIT"
             rejection_message = "EMA50 slope does not confirm BUY"
 
-        elif not bullish_candle and not forex_mode:
+        elif (
+            require_candle_confirmation
+            and not bullish_candle
+            and not forex_mode
+        ):
             direction = "WAIT"
             rejection_message = "Latest candle does not confirm BUY"
 
@@ -990,7 +986,11 @@ def analyze_market(candles, symbol=None):
             direction = "WAIT"
             rejection_message = "EMA50 slope does not confirm SELL"
 
-        elif not bearish_candle and not forex_mode:
+        elif (
+            require_candle_confirmation
+            and not bearish_candle
+            and not forex_mode
+        ):
             direction = "WAIT"
             rejection_message = "Latest candle does not confirm SELL"
 
@@ -1008,7 +1008,6 @@ def analyze_market(candles, symbol=None):
                 "SELL rejected: support is too close"
             )
 
-    # Quality scoring
     if silver_mode and direction in ("BUY", "SELL"):
 
         silver_quality_details = calculate_silver_quality(
@@ -1074,6 +1073,8 @@ def analyze_market(candles, symbol=None):
 
         "bullish_candle": bullish_candle,
         "bearish_candle": bearish_candle,
+
+        "candle_confirmation_required": require_candle_confirmation,
 
         "candle_body_atr": round(
             candle_body_atr, 4

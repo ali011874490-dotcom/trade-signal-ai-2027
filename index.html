@@ -36,6 +36,7 @@ h2{font-size:19px;color:#43d9a3}
 .quality-yellow{background:#ffc65c}
 .quality-red{background:#ff7777}
 .quality-number{font-size:18px;font-weight:bold}
+.candle-time{background:#26354b;padding:10px;border-radius:9px;color:#aab8ca;margin-top:10px}
 button{width:100%;padding:14px;border:0;border-radius:10px;background:#43d9a3;color:#071521;font-size:17px;font-weight:bold;margin:15px 0;cursor:pointer}
 small{color:#aab8ca}
 footer{text-align:center;color:#8292a8;padding:20px}
@@ -86,6 +87,25 @@ const n=Number(value);
 return Number.isFinite(n)
 ?n.toLocaleString("en-US",{maximumFractionDigits:6})
 :"غير متاح";
+}
+
+function formatCandleTime(value){
+if(!value)return "غير متاح";
+
+const date=new Date(value);
+
+if(Number.isNaN(date.getTime()))return "غير متاح";
+
+return date.toLocaleString("ar-SD",{
+timeZone:"Africa/Khartoum",
+year:"numeric",
+month:"2-digit",
+day:"2-digit",
+hour:"2-digit",
+minute:"2-digit",
+second:"2-digit",
+hour12:true
+});
 }
 
 function trendName(value){
@@ -180,7 +200,6 @@ safeQuality>=60?"quality-yellow":"quality-red";
 
 const reason=translateReason(x.message);
 
-/* قراءة أهداف الربح من قائمة take_profit */
 const targets=Array.isArray(x.take_profit)
 ?x.take_profit
 :Array.isArray(analysis.take_profit)
@@ -191,6 +210,8 @@ x.take_profit_2??analysis.take_profit_2,
 x.take_profit_3??analysis.take_profit_3
 ];
 
+const candleTime=x.candle_time??analysis.candle_time;
+
 let html=`
 <div class="signal">
 
@@ -200,6 +221,13 @@ let html=`
 الاتجاه النهائي:
 <span class="direction ${cls}">${escapeHTML(directionText)}</span>
 </p>
+
+<div class="candle-time">
+وقت آخر شمعة مكتملة:
+<strong>${escapeHTML(formatCandleTime(candleTime))}</strong>
+<br>
+<small>التوقيت المحلي: السودان</small>
+</div>
 
 <div class="section">
 <strong>جودة الإشارة المعتمدة</strong>
@@ -317,7 +345,7 @@ second:"2-digit",
 hour12:true
 });
 
-lastUpdate.textContent="آخر تحديث للإشارات: "+updateTime;
+lastUpdate.textContent="آخر تحديث للبيانات: "+updateTime;
 
 status.textContent="تم الاتصال بالخادم بنجاح";
 
@@ -325,7 +353,7 @@ status.textContent="تم الاتصال بالخادم بنجاح";
 status.textContent="تعذر تحميل البيانات. حاول التحديث.";
 prices.textContent="تعذر تحميل الأسعار";
 signals.textContent="تعذر تحميل الإشارات";
-lastUpdate.textContent="تعذر تحديث وقت الإشارات";
+lastUpdate.textContent="تعذر تحديث وقت البيانات";
 }
 }
 

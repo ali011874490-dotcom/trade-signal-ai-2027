@@ -15,7 +15,7 @@ TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
 
 # Cache settings
 CACHE_TTL_SECONDS = 300
-TWELVE_DATA_MIN_REQUEST_INTERVAL = 8
+TWELVE_DATA_MIN_REQUEST_INTERVAL = 15
 
 _candle_cache = {}
 _cache_lock = asyncio.Lock()
@@ -176,11 +176,11 @@ async def request_twelve_data(params):
             response.raise_for_status()
             data = response.json()
 
-    if "values" not in data:
+    if not isinstance(data, dict) or "values" not in data:
         message = data.get(
             "message",
             data.get("status", "Candle data unavailable")
-        )
+        ) if isinstance(data, dict) else "Invalid response"
 
         raise ValueError(
             f"Twelve Data error: {message}"
@@ -263,8 +263,6 @@ async def get_crypto_candles(
         raise ValueError("No crypto candles returned")
 
     rows = result[candle_key]
-
-    # Kraken places the currently forming candle last.
     rows = rows[:-1]
 
     interval_seconds = minutes * 60

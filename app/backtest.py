@@ -491,7 +491,6 @@ def simulate_target(
         "trades": trades
     }
 
-
 def run_backtest(
     candles,
     min_quality=MIN_BACKTEST_QUALITY,
@@ -499,22 +498,21 @@ def run_backtest(
     slippage_rate=DEFAULT_SLIPPAGE,
     max_entry_deviation=MAX_ENTRY_DEVIATION,
     symbol="BACKTEST",
-    require_candle_confirmation=True
+    require_candle_confirmation=True,
+    compare_candle_confirmation=False
 ):
     if not isinstance(symbol, str) or not symbol.strip():
         return {"error": "Invalid symbol"}
 
     if not isinstance(require_candle_confirmation, bool):
-        return {
-            "error": "require_candle_confirmation must be boolean"
-        }
+        return {"error": "require_candle_confirmation must be boolean"}
+
+    if not isinstance(compare_candle_confirmation, bool):
+        return {"error": "compare_candle_confirmation must be boolean"}
 
     symbol = symbol.strip().upper()
 
-    if (
-        not isinstance(candles, list)
-        or len(candles) < MIN_CANDLES
-    ):
+    if not isinstance(candles, list) or len(candles) < MIN_CANDLES:
         return {"error": "Need at least 220 candles"}
 
     parameters = [
@@ -533,9 +531,7 @@ def run_backtest(
         return {"error": "Invalid numeric parameters"}
 
     if not 0 <= min_quality <= 100:
-        return {
-            "error": "min_quality must be between 0 and 100"
-        }
+        return {"error": "min_quality must be between 0 and 100"}
 
     if fee_rate < 0:
         return {"error": "fee_rate cannot be negative"}
@@ -551,30 +547,50 @@ def run_backtest(
     if validation_error:
         return {"error": validation_error}
 
-    results = {}
+    def run_mode(confirmation):
+        results = {}
 
-    for target_index, target_name in TARGET_NAMES.items():
-        results[target_name] = simulate_target(
-            candles=candles,
-            symbol=symbol,
-            target_index=target_index,
-            min_quality=min_quality,
-            fee_rate=fee_rate,
-            slippage_rate=slippage_rate,
-            max_entry_deviation=max_entry_deviation,
-            require_candle_confirmation=require_candle_confirmation
-        )
+        for target_index, target_name in TARGET_NAMES.items():
+            results[target_name] = simulate_target(
+                candles=candles,
+                symbol=symbol,
+                target_index=target_index,
+                min_quality=min_quality,
+                fee_rate=fee_rate,
+                slippage_rate=slippage_rate,
+                max_entry_deviation=max_entry_deviation,
+                require_candle_confirmation=confirmation
+            )
 
-    return {
+        return results
+
+    common_info = {
         "symbol": symbol,
         "minimum_quality": min_quality,
-        "candle_confirmation_required": (
-            require_candle_confirmation
-        ),
         "fee_rate_per_side": fee_rate,
         "slippage_rate_per_side": slippage_rate,
         "max_entry_deviation_percent": round(
             max_entry_deviation * 100, 3
         ),
-        "target_comparison": results
+        "candles_used": len(candles),
+        "first_candle_time": candles[0]["timestamp"],
+        "last_candle_time": candles[-1]["timestamp"]
+    }
+
+    if compare_candle_confirmation:
+        return {
+            **common_info,
+            "comparison": {
+                "same_candles": True,
+                "confirmation_enabled": run_mode(True),
+                "confirmation_disabled": run_mode(False)
+            }
+        }
+
+    return {
+        **common_info,
+        "candle_confirmation_required": require_candle_confirmation,
+        "target_comparison": run_mode(
+            require_candle_confirmation
+        )
     }

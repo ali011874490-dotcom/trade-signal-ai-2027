@@ -77,7 +77,8 @@ async def signals():
 async def backtest(
     symbol: str,
     min_quality: int = DEFAULT_MIN_QUALITY,
-    require_candle_confirmation: bool = True
+    require_candle_confirmation: bool = True,
+    compare_candle_confirmation: bool = False
 ):
     symbol = symbol.upper().strip()
 
@@ -126,9 +127,8 @@ async def backtest(
             candles,
             min_quality=min_quality,
             symbol=symbol,
-            require_candle_confirmation=(
-                require_candle_confirmation
-            )
+            require_candle_confirmation=require_candle_confirmation,
+            compare_candle_confirmation=compare_candle_confirmation
         )
 
     except HTTPException:

@@ -8,19 +8,19 @@ import httpx
 import dukascopy_python
 from dukascopy_python import instruments as duka_instruments
 
+from app.twelve_data_client import (
+    request_twelve_data as shared_twelve_request
+)
+
 
 KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
 KRAKEN_PAIRS = "https://api.kraken.com/0/public/AssetPairs"
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
 
 CACHE_TTL_SECONDS = 300
-TWELVE_DATA_MIN_REQUEST_INTERVAL = 15
 
 _candle_cache = {}
 _cache_lock = asyncio.Lock()
-
-_last_twelve_request = 0.0
-_twelve_lock = asyncio.Lock()
 
 
 def utc_now():
@@ -142,62 +142,16 @@ async def save_cached_candles(cache_key, candles):
 
 
 async def request_twelve_data(params):
-    global _last_twelve_request
+    data = await shared_twelve_request(
+        TWELVE_DATA_URL,
+        params,
+        timeout=30
+    )
 
-    async with _twelve_lock:
-        elapsed = time.monotonic() - _last_twelve_request
-        wait_time = (
-            TWELVE_DATA_MIN_REQUEST_INTERVAL - elapsed
+    if "values" not in data:
+        raise ValueError(
+            "Twelve Data candle data unavailable"
         )
-
-        if wait_time > 0:
-            await asyncio.sleep(wait_time)
-
-        _last_twelve_request = time.monotonic()
-
-        async with httpx.AsyncClient(timeout=30) as client:
-            try:
-                response = await client.get(
-                    TWELVE_DATA_URL,
-                    params=params
-                )
-                response.raise_for_status()
-
-            except httpx.HTTPStatusError as exc:
-                status_code = exc.response.status_code
-
-                if status_code == 429:
-                    raise ValueError(
-                        "Twelve Data rate limit exceeded (HTTP 429)"
-                    ) from None
-
-                raise ValueError(
-                    f"Twelve Data HTTP error ({status_code})"
-                ) from None
-
-            except httpx.RequestError:
-                raise ValueError(
-                    "Twelve Data connection error"
-                ) from None
-
-            try:
-                data = response.json()
-            except ValueError:
-                raise ValueError(
-                    "Twelve Data returned invalid JSON"
-                ) from None
-
-    if not isinstance(data, dict) or "values" not in data:
-        message = (
-            data.get(
-                "message",
-                data.get("status", "Candle data unavailable")
-            )
-            if isinstance(data, dict)
-            else "Invalid response"
-        )
-
-        raise ValueError(f"Twelve Data error: {message}")
 
     return data
 

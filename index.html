@@ -180,6 +180,17 @@ safeQuality>=60?"quality-yellow":"quality-red";
 
 const reason=translateReason(x.message);
 
+/* قراءة أهداف الربح من قائمة take_profit */
+const targets=Array.isArray(x.take_profit)
+?x.take_profit
+:Array.isArray(analysis.take_profit)
+?analysis.take_profit
+:[
+x.take_profit_1??analysis.take_profit_1,
+x.take_profit_2??analysis.take_profit_2,
+x.take_profit_3??analysis.take_profit_3
+];
+
 let html=`
 <div class="signal">
 
@@ -232,9 +243,9 @@ html+=`
 <strong>تفاصيل الصفقة</strong>
 <p>سعر الدخول: ${formatPrice(x.entry_price??analysis.entry_price)}</p>
 <p>وقف الخسارة: ${formatPrice(x.stop_loss??analysis.stop_loss)}</p>
-<p>الهدف الأول: ${formatPrice(x.take_profit_1??analysis.take_profit_1)}</p>
-<p>الهدف الثاني: ${formatPrice(x.take_profit_2??analysis.take_profit_2)}</p>
-<p>الهدف الثالث: ${formatPrice(x.take_profit_3??analysis.take_profit_3)}</p>
+<p>الهدف الأول: ${formatPrice(targets[0])}</p>
+<p>الهدف الثاني: ${formatPrice(targets[1])}</p>
+<p>الهدف الثالث: ${formatPrice(targets[2])}</p>
 </div>
 `;
 }

@@ -19,15 +19,25 @@ h2{font-size:19px;color:#43d9a3}
 .card{background:#17263c;padding:13px;border-radius:12px}
 .card strong{display:block;font-size:17px;margin-bottom:8px}
 .price{font-size:19px;color:#fff}
-.signal{margin-top:12px;background:#17263c;padding:13px;border-radius:12px}
-.signal p{margin:7px 0;color:#c7d3e2;overflow-wrap:anywhere}
-.signal-title{color:#43d9a3;font-size:18px}
-.wait{color:#ffc65c}
-.buy{color:#43d9a3}
-.sell{color:#ff7777}
+.signal{margin-top:13px;background:#17263c;padding:15px;border-radius:13px;border:1px solid #30415a}
+.signal p{margin:9px 0;color:#c7d3e2;overflow-wrap:anywhere;line-height:1.6}
+.signal-title{font-size:19px;color:#fff}
+.direction{display:inline-block;padding:7px 15px;border-radius:8px;font-weight:bold}
+.wait{color:#ffc65c;background:#493b1c}
+.buy{color:#43d9a3;background:#123e35}
+.sell{color:#ff7777;background:#48252c}
+.reason{background:#26354b;padding:11px;border-radius:9px;margin-top:10px;color:#e4eaf2;line-height:1.7}
+.reason-title{color:#ffc65c;font-weight:bold}
+.section{border-top:1px solid #30415a;margin-top:13px;padding-top:11px}
+.section strong{color:#43d9a3}
+.quality-track{height:9px;background:#30415a;border-radius:10px;overflow:hidden;margin-top:8px}
+.quality-fill{height:100%;border-radius:10px}
+.quality-green{background:#43d9a3}
+.quality-yellow{background:#ffc65c}
+.quality-red{background:#ff7777}
+.quality-number{font-size:18px;font-weight:bold}
 button{width:100%;padding:14px;border:0;border-radius:10px;background:#43d9a3;color:#071521;font-size:17px;font-weight:bold;margin:15px 0;cursor:pointer}
 small{color:#aab8ca}
-.section{border-top:1px solid #30415a;margin-top:12px;padding-top:8px}
 footer{text-align:center;color:#8292a8;padding:20px}
 @media(max-width:400px){.grid{grid-template-columns:1fr}}
 </style>
@@ -53,10 +63,10 @@ footer{text-align:center;color:#8292a8;padding:20px}
 <footer>Trade Signal AI © 2026</footer>
 
 <script>
-const API = "https://trade-signal-ai-2027-production.up.railway.app";
+const API="https://trade-signal-ai-2027-production.up.railway.app";
 
 function escapeHTML(value){
-return String(value ?? "").replace(/[&<>"']/g, c => ({
+return String(value??"").replace(/[&<>"']/g,c=>({
 "&":"&amp;",
 "<":"&lt;",
 ">":"&gt;",
@@ -66,9 +76,7 @@ return String(value ?? "").replace(/[&<>"']/g, c => ({
 }
 
 function formatPrice(value){
-if(value===null || value===undefined || value===""){
-return "غير متاح";
-}
+if(value===null||value===undefined||value==="")return "غير متاح";
 const n=Number(value);
 return Number.isFinite(n)
 ?n.toLocaleString("en-US",{maximumFractionDigits:6})
@@ -85,7 +93,34 @@ BUY:"شراء",
 SELL:"بيع",
 WAIT:"انتظار"
 };
-return names[value] || value || "غير متاح";
+return names[value]||value||"غير متاح";
+}
+
+function translateReason(message){
+if(!message)return "لا توجد تفاصيل إضافية.";
+
+const translations=[
+["Latest candle does not confirm BUY","الشمعة الأخيرة لا تؤكد إشارة الشراء."],
+["Latest candle does not confirm SELL","الشمعة الأخيرة لا تؤكد إشارة البيع."],
+["Signal rejected: quality score below 83","تم رفض الإشارة لأن جودة التحليل أقل من الحد المطلوب (83)."],
+["Price is too far from EMA20","السعر بعيد أكثر من اللازم عن المتوسط المتحرك EMA20."],
+["BUY rejected: RSI is overbought","تم رفض الشراء لأن مؤشر RSI في منطقة التشبع الشرائي."],
+["SELL rejected: RSI is oversold","تم رفض البيع لأن مؤشر RSI في منطقة التشبع البيعي."],
+["SELL rejected: support is too close","تم رفض البيع لأن مستوى الدعم قريب من السعر."],
+["BUY rejected: resistance is too close","تم رفض الشراء لأن مستوى المقاومة قريب من السعر."],
+["No confirmed trading opportunity","لا توجد فرصة تداول مؤكدة حالياً."],
+["No clear trading opportunity","لا توجد فرصة تداول واضحة حالياً."],
+["No confirmed trading signal","لا توجد إشارة تداول مؤكدة."],
+["No confirmed trading opportunity","لا توجد فرصة تداول مؤكدة حالياً."]
+];
+
+for(const item of translations){
+if(message.toLowerCase().includes(item[0].toLowerCase())){
+return item[1];
+}
+}
+
+return message;
 }
 
 function getLevels(analysis){
@@ -103,19 +138,15 @@ nearestResistance:null
 return {
 supports:Array.isArray(sr.support_levels)?sr.support_levels:[],
 resistances:Array.isArray(sr.resistance_levels)?sr.resistance_levels:[],
-nearestSupport:sr.nearest_support ?? null,
-nearestResistance:sr.nearest_resistance ?? null
+nearestSupport:sr.nearest_support??null,
+nearestResistance:sr.nearest_resistance??null
 };
 }
 
 function renderLevels(title,levels,nearest){
 let html="";
 
-if(nearest!==null && nearest!==undefined){
 html+=`<p><strong>${title} الأقرب:</strong> ${formatPrice(nearest)}</p>`;
-}else{
-html+=`<p><strong>${title} الأقرب:</strong> غير متاح</p>`;
-}
 
 if(levels.length){
 html+=`<p>المستويات: ${levels.slice(0,5).map(formatPrice).join(" | ")}</p>`;
@@ -125,21 +156,57 @@ return html;
 }
 
 function renderSignal(x){
-const direction=x.direction || "WAIT";
-const analysis=x.analysis || {};
-const cls=direction==="BUY"?"buy":direction==="SELL"?"sell":"wait";
+const direction=x.direction||"WAIT";
+const analysis=x.analysis||{};
+
+const cls=direction==="BUY"?"buy":
+direction==="SELL"?"sell":"wait";
+
+const directionText=trendName(direction);
 const levels=getLevels(analysis);
+
+const quality=Number(x.quality_score??0);
+const rawQuality=analysis.raw_quality_score;
+
+const safeQuality=Number.isFinite(quality)?Math.max(0,Math.min(100,quality)):0;
+
+const qualityColor=safeQuality>=83?"quality-green":
+safeQuality>=60?"quality-yellow":"quality-red";
+
+const reason=translateReason(x.message);
 
 let html=`
 <div class="signal">
+
 <strong class="signal-title">${escapeHTML(x.symbol)}</strong>
 
-<p>الاتجاه:
-<b class="${cls}">${escapeHTML(trendName(direction))}</b>
+<p>
+الاتجاه النهائي:
+<span class="direction ${cls}">${escapeHTML(directionText)}</span>
 </p>
 
-<p>جودة الإشارة: ${formatPrice(x.quality_score)}%</p>
-<p>${escapeHTML(x.message || "لا توجد تفاصيل إضافية")}</p>
+<div class="section">
+<strong>جودة الإشارة المعتمدة</strong>
+<p class="quality-number">${formatPrice(x.quality_score)}%</p>
+<div class="quality-track">
+<div class="quality-fill ${qualityColor}" style="width:${safeQuality}%"></div>
+</div>
+`;
+
+if(rawQuality!==null&&rawQuality!==undefined){
+html+=`
+<p>درجة التحليل الأولية: ${formatPrice(rawQuality)}%</p>
+`;
+}
+
+html+=`
+</div>
+
+<div class="reason">
+<span class="reason-title">سبب النتيجة:</span>
+<br>
+${escapeHTML(reason)}
+</div>
 
 <div class="section">
 <strong>تحليل السوق</strong>
@@ -151,18 +218,20 @@ let html=`
 <strong>الدعم والمقاومة</strong>
 ${renderLevels("الدعم",levels.supports,levels.nearestSupport)}
 ${renderLevels("المقاومة",levels.resistances,levels.nearestResistance)}
-</div>`;
+</div>
+`;
 
-if(direction==="BUY" || direction==="SELL"){
+if(direction==="BUY"||direction==="SELL"){
 html+=`
 <div class="section">
 <strong>تفاصيل الصفقة</strong>
-<p>سعر الدخول: ${formatPrice(x.entry_price ?? analysis.entry_price)}</p>
-<p>وقف الخسارة: ${formatPrice(x.stop_loss ?? analysis.stop_loss)}</p>
-<p>الهدف الأول: ${formatPrice(x.take_profit_1 ?? analysis.take_profit_1)}</p>
-<p>الهدف الثاني: ${formatPrice(x.take_profit_2 ?? analysis.take_profit_2)}</p>
-<p>الهدف الثالث: ${formatPrice(x.take_profit_3 ?? analysis.take_profit_3)}</p>
-</div>`;
+<p>سعر الدخول: ${formatPrice(x.entry_price??analysis.entry_price)}</p>
+<p>وقف الخسارة: ${formatPrice(x.stop_loss??analysis.stop_loss)}</p>
+<p>الهدف الأول: ${formatPrice(x.take_profit_1??analysis.take_profit_1)}</p>
+<p>الهدف الثاني: ${formatPrice(x.take_profit_2??analysis.take_profit_2)}</p>
+<p>الهدف الثالث: ${formatPrice(x.take_profit_3??analysis.take_profit_3)}</p>
+</div>
+`;
 }
 
 html+="</div>";
@@ -179,11 +248,11 @@ status.textContent="جاري تحديث البيانات...";
 try{
 const [p,s]=await Promise.all([
 fetch(API+"/prices").then(r=>{
-if(!r.ok) throw new Error("Prices error");
+if(!r.ok)throw new Error("Prices error");
 return r.json();
 }),
 fetch(API+"/signals").then(r=>{
-if(!r.ok) throw new Error("Signals error");
+if(!r.ok)throw new Error("Signals error");
 return r.json();
 })
 ]);

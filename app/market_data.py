@@ -15,7 +15,9 @@ COINGECKO_API_KEY = (
 ).strip()
 
 PRICE_CACHE_TTL = 300
-TWELVE_REQUEST_INTERVAL = 8
+
+# Increase spacing to reduce Twelve Data rate-limit pressure.
+TWELVE_REQUEST_INTERVAL = 15
 
 _price_cache = {}
 _price_cache_lock = asyncio.Lock()
@@ -37,15 +39,18 @@ LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR")
 def valid_price(value):
     try:
         price = float(value)
+
         if math.isfinite(price) and price > 0:
             return price
+
         return None
+
     except (TypeError, ValueError):
         return None
 
 
 async def get_crypto_prices():
-    """Fetch cryptocurrency prices from CoinGecko in USD."""
+    """Fetch cryptocurrency prices from CoinGecko."""
 
     if not COINGECKO_API_KEY:
         return [{
@@ -56,14 +61,7 @@ async def get_crypto_prices():
 
     try:
         COINGECKO_API_KEY.encode("ascii")
-    except UnicodeEncodeError:
-        return [{
-            "symbol": "COINGECKO",
-            "market": "crypto",
-            "error": "Invalid CoinGecko API key characters"
-        }]
 
-    try:
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.get(
                 COINGECKO_URL,
@@ -78,6 +76,7 @@ async def get_crypto_prices():
                     "sparkline": "false"
                 }
             )
+
             response.raise_for_status()
             data = response.json()
 
@@ -124,6 +123,13 @@ async def get_crypto_prices():
 
         return prices
 
+    except UnicodeEncodeError:
+        return [{
+            "symbol": "COINGECKO",
+            "market": "crypto",
+            "error": "Invalid CoinGecko API key characters"
+        }]
+
     except httpx.HTTPStatusError as exc:
         return [{
             "symbol": "COINGECKO",
@@ -140,12 +146,15 @@ async def get_crypto_prices():
 
 
 async def get_twelve_price(symbol):
-    """Fetch forex and precious metal prices with cache and rate control."""
+    """Fetch Twelve Data prices with caching and rate control."""
 
     global _last_twelve_request
 
     if not API_KEY:
-        return {"symbol": symbol, "error": "API key required"}
+        return {
+            "symbol": symbol,
+            "error": "Twelve Data API key required"
+        }
 
     now = time.monotonic()
 
@@ -182,6 +191,7 @@ async def get_twelve_price(symbol):
                         "apikey": API_KEY
                     }
                 )
+
                 response.raise_for_status()
                 data = response.json()
 
@@ -191,15 +201,18 @@ async def get_twelve_price(symbol):
                     "error": "Unexpected response from Twelve Data"
                 }
 
+            if data.get("status") == "error":
+                return {
+                    "symbol": symbol,
+                    "error": "Twelve Data request rejected"
+                }
+
             price = valid_price(data.get("price"))
 
             if price is None:
                 return {
                     "symbol": symbol,
-                    "error": data.get(
-                        "message",
-                        "Price unavailable"
-                    )
+                    "error": "Price unavailable from Twelve Data"
                 }
 
             result = {
@@ -217,19 +230,34 @@ async def get_twelve_price(symbol):
             return result
 
         except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+
+            if status_code == 429:
+                error = "Twelve Data rate limit exceeded (HTTP 429)"
+            else:
+                error = f"Twelve Data HTTP error ({status_code})"
+
             return {
                 "symbol": symbol,
-                "error": f"HTTP {exc.response.status_code}: price unavailable"
+                "error": error
+            }
+
+        except httpx.RequestError:
+            return {
+                "symbol": symbol,
+                "error": "Twelve Data connection error"
             }
 
         except Exception:
             return {
                 "symbol": symbol,
-                "error": "Price temporarily unavailable"
+                "error": "Twelve Data price temporarily unavailable"
             }
 
 
 async def get_market_prices():
+    """Collect cryptocurrency, forex and metal prices."""
+
     crypto = await get_crypto_prices()
 
     forex_symbols = [
@@ -256,6 +284,7 @@ async def get_market_prices():
                 response = await client.get(
                     "https://xaus.com/api/v1/spot"
                 )
+
                 response.raise_for_status()
                 silver_data = response.json()
 
@@ -280,4 +309,4 @@ async def get_market_prices():
         "forex": forex,
         "gold": gold,
         "silver": silver
-    } 
+    }

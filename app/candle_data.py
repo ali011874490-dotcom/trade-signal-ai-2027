@@ -139,9 +139,20 @@ async def save_cached_candles(cache_key, candles):
             time.monotonic(),
             [dict(candle) for candle in candles]
         )
-
-
 async def request_twelve_data(params):
+    data = await shared_twelve_request(
+        TWELVE_DATA_URL,
+        params,
+        timeout=30
+    )
+
+    if "values" not in data:
+        raise ValueError(
+            "Twelve Data candle data unavailable"
+        )
+
+    return data
+
     global _last_twelve_request
 
     async with _twelve_lock:

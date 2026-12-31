@@ -10,8 +10,11 @@ MIN_QUALITY_SCORE = 83
 EMA_SLOPE_LOOKBACK = 5
 MAX_ATR_PERCENT = 5
 MAX_EMA20_DISTANCE_ATR = 2.0
+
+# RSI overextension filters
 MAX_BUY_RSI = 75
 MIN_SELL_RSI = 25
+
 # Support and resistance filter
 SR_LOOKBACK = 100
 PIVOT_WINDOW = 3
@@ -756,6 +759,18 @@ def analyze_market(candles, symbol=None):
 
     atr_percent = (current_atr / price) * 100
 
+    # RSI filter status
+    rsi_filter = {
+        "max_buy_rsi": MAX_BUY_RSI,
+        "min_sell_rsi": MIN_SELL_RSI,
+        "buy_overbought": bool(
+            current_rsi >= MAX_BUY_RSI
+        ),
+        "sell_oversold": bool(
+            current_rsi <= MIN_SELL_RSI
+        )
+    }
+
     support_resistance = calculate_support_resistance(df)
 
     sr_filter = check_support_resistance_filter(
@@ -787,6 +802,8 @@ def analyze_market(candles, symbol=None):
             "quality_score": 0,
             "raw_quality_score": 0,
             "price": round(price, 8),
+            "rsi": round(current_rsi, 2),
+            "rsi_filter": rsi_filter,
             "atr": round(current_atr, 8),
             "atr_percent": round(atr_percent, 4),
             "adx": round(current_adx, 2),
@@ -937,6 +954,10 @@ def analyze_market(candles, symbol=None):
             direction = "WAIT"
             rejection_message = "Latest candle does not confirm BUY"
 
+        elif current_rsi >= MAX_BUY_RSI:
+            direction = "WAIT"
+            rejection_message = "BUY rejected: RSI is overbought"
+
         elif not price_not_overextended:
             direction = "WAIT"
             rejection_message = "Price is too far from EMA20"
@@ -972,6 +993,10 @@ def analyze_market(candles, symbol=None):
         elif not bearish_candle and not forex_mode:
             direction = "WAIT"
             rejection_message = "Latest candle does not confirm SELL"
+
+        elif current_rsi <= MIN_SELL_RSI:
+            direction = "WAIT"
+            rejection_message = "SELL rejected: RSI is oversold"
 
         elif not price_not_overextended:
             direction = "WAIT"
@@ -1033,6 +1058,7 @@ def analyze_market(candles, symbol=None):
         "price": round(price, 8),
 
         "rsi": round(current_rsi, 2),
+        "rsi_filter": rsi_filter,
 
         "ema20": round(current_ema20, 8),
         "ema50": round(current_ema50, 8),

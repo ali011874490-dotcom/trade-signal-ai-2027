@@ -9,8 +9,14 @@ MIN_QUALITY_SCORE = 83
 
 EMA_SLOPE_LOOKBACK = 5
 MAX_ATR_PERCENT = 5
-
 MAX_EMA20_DISTANCE_ATR = 2.0
+
+# Support and resistance filter
+SR_LOOKBACK = 100
+PIVOT_WINDOW = 3
+SR_MAX_LEVELS = 5
+MIN_SR_DISTANCE_ATR = 0.5
+
 # Silver-only filters
 SILVER_MIN_ADX = 25
 SILVER_MIN_DI_GAP = 5
@@ -18,11 +24,6 @@ SILVER_MIN_DI_GAP = 5
 # Forex quality scoring
 FOREX_MIN_ADX = 20
 FOREX_MIN_DI_GAP = 3
-
-# Support and resistance settings
-SR_LOOKBACK = 100
-PIVOT_WINDOW = 3
-SR_MAX_LEVELS = 5
 
 # Breakout detection
 BREAKOUT_LOOKBACK = 3
@@ -391,6 +392,61 @@ def calculate_support_resistance(
     }
 
 
+def check_support_resistance_filter(
+    price,
+    atr,
+    support_resistance
+):
+    nearest_support = support_resistance.get(
+        "nearest_support"
+    )
+
+    nearest_resistance = support_resistance.get(
+        "nearest_resistance"
+    )
+
+    resistance_distance_atr = None
+    support_distance_atr = None
+
+    if nearest_resistance is not None:
+        resistance_distance_atr = (
+            float(nearest_resistance) - price
+        ) / atr
+
+    if nearest_support is not None:
+        support_distance_atr = (
+            price - float(nearest_support)
+        ) / atr
+
+    block_buy = (
+        resistance_distance_atr is not None
+        and 0 <= resistance_distance_atr
+        <= MIN_SR_DISTANCE_ATR
+    )
+
+    block_sell = (
+        support_distance_atr is not None
+        and 0 <= support_distance_atr
+        <= MIN_SR_DISTANCE_ATR
+    )
+
+    return {
+        "block_buy": bool(block_buy),
+        "block_sell": bool(block_sell),
+        "minimum_distance_atr": MIN_SR_DISTANCE_ATR,
+        "resistance_distance_atr": (
+            round(resistance_distance_atr, 4)
+            if resistance_distance_atr is not None
+            else None
+        ),
+        "support_distance_atr": (
+            round(support_distance_atr, 4)
+            if support_distance_atr is not None
+            else None
+        )
+    }
+
+
 def detect_market_trend(
     price,
     ema20,
@@ -425,12 +481,6 @@ def detect_breakout(
     support_resistance,
     atr
 ):
-    """
-    Uses historical pivot levels before the latest candle.
-    This prevents the current candle from removing the
-    level it may have just broken.
-    """
-
     if len(df) < BREAKOUT_LOOKBACK + 2:
         return {
             "breakout": "NONE",
@@ -438,7 +488,6 @@ def detect_breakout(
             "message": "Not enough candles for breakout analysis"
         }
 
-    # Use levels calculated from candles before the latest one.
     historical_df = df.iloc[:-1]
 
     historical_levels = calculate_support_resistance(
@@ -446,7 +495,6 @@ def detect_breakout(
     )
 
     recent = df.tail(BREAKOUT_LOOKBACK + 1)
-
     latest = recent.iloc[-1]
 
     price = float(latest["close"])
@@ -609,6 +657,7 @@ def analyze_market(candles, symbol=None):
     ).mean()
 
     macd = ema12 - ema26
+
     macd_signal = macd.ewm(
         span=9,
         adjust=False
@@ -708,6 +757,12 @@ def analyze_market(candles, symbol=None):
 
     support_resistance = calculate_support_resistance(df)
 
+    sr_filter = check_support_resistance_filter(
+        price,
+        current_atr,
+        support_resistance
+    )
+
     market_trend = detect_market_trend(
         price,
         current_ema20,
@@ -736,6 +791,7 @@ def analyze_market(candles, symbol=None):
             "adx": round(current_adx, 2),
             "market_trend": market_trend,
             "support_resistance": support_resistance,
+            "support_resistance_filter": sr_filter,
             "breakout_analysis": breakout_analysis,
             "message": "Volatility too high",
             "analysis_status": "completed"
@@ -884,6 +940,12 @@ def analyze_market(candles, symbol=None):
             direction = "WAIT"
             rejection_message = "Price is too far from EMA20"
 
+        elif sr_filter["block_buy"]:
+            direction = "WAIT"
+            rejection_message = (
+                "BUY rejected: resistance is too close"
+            )
+
     elif direction == "SELL":
 
         if silver_mode and current_adx < SILVER_MIN_ADX:
@@ -913,6 +975,12 @@ def analyze_market(candles, symbol=None):
         elif not price_not_overextended:
             direction = "WAIT"
             rejection_message = "Price is too far from EMA20"
+
+        elif sr_filter["block_sell"]:
+            direction = "WAIT"
+            rejection_message = (
+                "SELL rejected: support is too close"
+            )
 
     # Quality scoring
     if silver_mode and direction in ("BUY", "SELL"):
@@ -1003,6 +1071,7 @@ def analyze_market(candles, symbol=None):
         "market_trend": market_trend,
 
         "support_resistance": support_resistance,
+        "support_resistance_filter": sr_filter,
         "breakout_analysis": breakout_analysis,
 
         "indicator_bias": indicator_bias,

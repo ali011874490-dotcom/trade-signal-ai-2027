@@ -5,6 +5,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trade Signal AI</title>
+
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#0b1220;color:#fff;font-family:Arial,sans-serif}
@@ -31,11 +32,13 @@ footer{text-align:center;color:#8292a8;padding:20px}
 @media(max-width:400px){.grid{grid-template-columns:1fr}}
 </style>
 </head>
+
 <body>
 <header>
 <h1>Trade Signal AI</h1>
 <p>منصة تحليل وإشارات التداول الذكية</p>
 </header>
+
 <main>
 <div class="status" id="status">جاري الاتصال بالخادم...</div>
 
@@ -63,8 +66,13 @@ return String(value ?? "").replace(/[&<>"']/g, c => ({
 }
 
 function formatPrice(value){
+if(value===null || value===undefined || value===""){
+return "غير متاح";
+}
 const n=Number(value);
-return Number.isFinite(n)?n.toLocaleString("en-US",{maximumFractionDigits:6}):"غير متاح";
+return Number.isFinite(n)
+?n.toLocaleString("en-US",{maximumFractionDigits:6})
+:"غير متاح";
 }
 
 function trendName(value){
@@ -72,36 +80,48 @@ const names={
 UPTREND:"صاعد",
 DOWNTREND:"هابط",
 SIDEWAYS:"عرضي",
-MIXED:"مختلط"
+MIXED:"مختلط",
+BUY:"شراء",
+SELL:"بيع",
+WAIT:"انتظار"
 };
 return names[value] || value || "غير متاح";
 }
 
 function getLevels(analysis){
 const sr=analysis?.support_resistance;
-if(!sr) return {supports:[],resistances:[]};
 
-const supports=sr.supports || [];
-const resistances=sr.resistances || [];
-
+if(!sr){
 return {
-supports:Array.isArray(supports)?supports:[],
-resistances:Array.isArray(resistances)?resistances:[]
+supports:[],
+resistances:[],
+nearestSupport:null,
+nearestResistance:null
 };
 }
 
-function levelText(level){
-if(typeof level==="number") return formatPrice(level);
-if(typeof level==="string") return escapeHTML(level);
-if(level && typeof level==="object"){
-return formatPrice(level.price ?? level.level ?? level.value);
-}
-return "غير متاح";
+return {
+supports:Array.isArray(sr.support_levels)?sr.support_levels:[],
+resistances:Array.isArray(sr.resistance_levels)?sr.resistance_levels:[],
+nearestSupport:sr.nearest_support ?? null,
+nearestResistance:sr.nearest_resistance ?? null
+};
 }
 
-function renderLevels(title,levels){
-if(!levels.length) return `<p>${title}: غير متاح</p>`;
-return `<p>${title}: ${levels.slice(0,3).map(levelText).join(" | ")}</p>`;
+function renderLevels(title,levels,nearest){
+let html="";
+
+if(nearest!==null && nearest!==undefined){
+html+=`<p><strong>${title} الأقرب:</strong> ${formatPrice(nearest)}</p>`;
+}else{
+html+=`<p><strong>${title} الأقرب:</strong> غير متاح</p>`;
+}
+
+if(levels.length){
+html+=`<p>المستويات: ${levels.slice(0,5).map(formatPrice).join(" | ")}</p>`;
+}
+
+return html;
 }
 
 function renderSignal(x){
@@ -113,7 +133,11 @@ const levels=getLevels(analysis);
 let html=`
 <div class="signal">
 <strong class="signal-title">${escapeHTML(x.symbol)}</strong>
-<p>الاتجاه: <b class="${cls}">${escapeHTML(direction)}</b></p>
+
+<p>الاتجاه:
+<b class="${cls}">${escapeHTML(trendName(direction))}</b>
+</p>
+
 <p>جودة الإشارة: ${formatPrice(x.quality_score)}%</p>
 <p>${escapeHTML(x.message || "لا توجد تفاصيل إضافية")}</p>
 
@@ -125,8 +149,8 @@ let html=`
 
 <div class="section">
 <strong>الدعم والمقاومة</strong>
-${renderLevels("الدعم",levels.supports)}
-${renderLevels("المقاومة",levels.resistances)}
+${renderLevels("الدعم",levels.supports,levels.nearestSupport)}
+${renderLevels("المقاومة",levels.resistances,levels.nearestResistance)}
 </div>`;
 
 if(direction==="BUY" || direction==="SELL"){
@@ -191,6 +215,7 @@ html+=`
 prices.innerHTML=html||"لا توجد أسعار متاحة";
 
 const signalList=s.signals||[];
+
 signals.innerHTML=signalList.length
 ?signalList.map(renderSignal).join("")
 :"لا توجد إشارات متاحة";
